@@ -1,0 +1,91 @@
+<resources>
+    <string name="app_name">Video3D</string>
+    <string name="phase_badge">VIDEO3D · ESTUDIO COMPLETO</string>
+    <string name="import_gpx">Importar GPX</string>
+    <string name="change_gpx">Cambiar GPX</string>
+    <string name="importing_gpx">Analizando y limpiando ruta GPX…</string>
+
+    <!-- Empty state -->
+    <string name="empty_title">Convierte tu ruta GPX en un escenario 3D</string>
+    <string name="empty_subtitle">Selecciona un archivo .gpx desde tu móvil Android para limpiar saltos de GPS, calcular estadísticas precisas y explorar el recorrido en satélite 3D.</string>
+    <string name="empty_cta">Seleccionar archivo GPX</string>
+    <string name="empty_hint">Compatible con archivos de Strava, Garmin, Wikiloc, Komoot y Polar.</string>
+    <string name="empty_feature_clean">Limpieza GPS</string>
+    <string name="empty_feature_stats">Métricas reales</string>
+    <string name="empty_feature_3d">Relieve 3D</string>
+
+    <!-- Quality selector -->
+    <string name="quality_label">Calidad 3D</string>
+    <string name="quality_low">Baja</string>
+    <string name="quality_medium">Media</string>
+    <string name="quality_high">Alta</string>
+
+    <!-- Map actions & states -->
+    <string name="cd_recenter_route">Centrar vista en la ruta</string>
+    <string name="cd_toggle_stats_sheet">Mostrar u ocultar estadísticas</string>
+    <string name="cd_open_quality_menu">Ajustar calidad del mapa 3D</string>
+    <string name="cd_import_gpx">Importar archivo GPX</string>
+    <string name="cd_app_logo">Icono de Video3D</string>
+    <string name="cd_close_banner">Cerrar aviso</string>
+
+    <string name="map_missing_token_title">Falta el token de Mapbox</string>
+    <string name="map_missing_token_body">Añade MAPBOX_ACCESS_TOKEN en el panel Secrets de AI Studio para activar el satélite y relieve 3D real. Mientras tanto ves la vista previa 3D local de tu trazado.</string>
+    <string name="map_error_title">No se pudo cargar el mapa Mapbox</string>
+    <string name="map_error_retry">Reintentar</string>
+    <string name="map_offline_notice">Sin conexión: mostrando vista previa local en relieve de tu ruta.</string>
+    <string name="map_preview_badge">Vista previa 3D local</string>
+    <string name="map_mapbox_badge">Mapbox Satélite 3D</string>
+    <string name="map_loading">Cargando terreno satélite 3D…</string>
+
+    <!-- Stats labels -->
+    <string name="stats_section_title">Estadísticas limpias</string>
+    <string name="stat_distance">Distancia</string>
+    <string name="stat_elevation_gain">Desnivel +</string>
+    <string name="stat_elevation_loss">Desnivel −</string>
+    <string name="stat_total_time">Tiempo total</string>
+    <string name="stat_moving_time">En movimiento</string>
+    <string name="stat_avg_speed">Vel. media</string>
+    <string name="stat_avg_pace">Ritmo medio</string>
+    <string name="stat_max_alt">Altitud máx.</string>
+    <string name="stat_min_alt">Altitud mín.</string>
+    <string name="stat_not_available">—</string>
+
+    <!-- Cleaning summary -->
+    <string name="cleaning_title">Limpieza de datos GPS</string>
+    <string name="cleaning_points_kept">%1$d / %2$d puntos válidos</string>
+    <string name="cleaning_jumps_removed">%1$d saltos eliminados</string>
+    <string name="cleaning_duplicates_removed">%1$d duplicados</string>
+    <string name="cleaning_pauses_summary">Pausas: %1$s</string>
+    <string name="cleaning_no_time_warning">Este GPX no incluye marcas de hora; el tiempo y la velocidad no están disponibles.</string>
+    <string name="cleaning_no_ele_warning">Este GPX no incluye elevación; el desnivel y la altitud no están disponibles.</string>
+    <string name="cleaning_show_details">Ver limpieza</string>
+    <string name="cleaning_hide_details">Ocultar limpieza</string>
+
+    <!-- Phase 2: Flyover controls & live telemetry -->
+    <string name="flyover_play">Reproducir sobrevuelo</string>
+    <string name="flyover_pause">Pausar sobrevuelo</string>
+    <string name="flyover_restart">Reiniciar sobrevuelo</string>
+    <string name="flyover_back">Retroceder un 10%</string>
+    <string name="flyover_forward">Avanzar un 10%</string>
+    <string name="flyover_follow_on">Seguimiento ON</string>
+    <string name="flyover_follow_off">Cámara libre</string>
+    <string name="flyover_summary_button">Resumen</string>
+    <string name="flyover_speed_label">Velocidad</string>
+    <string name="flyover_elevation_profile">Perfil de altitud</string>
+    <string name="flyover_profile_hint">Toca o arrastra para saltar</string>
+    <string name="flyover_no_elevation">Este archivo GPX no contiene datos de altitud.</string>
+    <string name="flyover_live_dist">Dist.</string>
+    <string name="flyover_live_alt">Altitud</string>
+    <string name="flyover_live_gain">Desn. +</string>
+    <string name="flyover_live_speed">Vel.</string>
+    <string name="flyover_live_time">Tiempo</string>
+    <string name="cd_toggle_summary_sheet">Abrir resumen y limpieza de ruta</string>
+    <string name="cd_toggle_follow_camera">Activar o desactivar seguimiento de cámara</string>
+    <string name="cd_close_summary_sheet">Cerrar resumen</string>
+
+    <!-- Errors -->
+    <string name="error_gpx_read">No se pudo leer el archivo seleccionado.</string>
+    <string name="error_gpx_empty">El archivo GPX no contiene puntos de ruta válidos.</string>
+    <string name="error_gpx_parse">El archivo no parece ser un GPX válido (%1$s).</string>
+    <string name="error_dismiss">Entendido</string>
+</resources>

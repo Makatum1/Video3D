@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Video3D Map</title>
+  <link href="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body, #map {
+      width: 100%; height: 100%; overflow: hidden; background: #0A172A; touch-action: none;
+    }
+    .mapboxgl-ctrl-attrib {
+      font-size: 9px !important;
+      background: rgba(10, 23, 42, 0.65) !important;
+      color: rgba(226, 232, 240, 0.72) !important;
+      border-radius: 6px;
+    }
+    .mapboxgl-ctrl-attrib a { color: rgba(103, 232, 249, 0.9) !important; }
+    .mapboxgl-ctrl-bottom-right { bottom: 8px; right: 8px; }
+    .mapboxgl-ctrl-bottom-left { bottom: 8px; left: 8px; }
+
+    .marker-start, .marker-end {
+      width: 14px; height: 14px; border-radius: 50%; border: 2px solid #0A172A;
+    }
+    .marker-photo {
+      width: 18px; height: 18px; border-radius: 5px;
+      background: #F1F5F9; border: 2px solid #0A172A;
+      box-shadow: 0 0 10px rgba(34, 211, 238, 0.85);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 10px;
+    }
+    .flyover-marker {
+      position: relative; width: 28px; height: 28px; pointer-events: none;
+    }
+    .flyover-marker-pulse {
+      position: absolute; inset: 0; border-radius: 50%;
+      background: radial-gradient(circle, rgba(34, 211, 238, 0.65) 0%, rgba(168, 85, 247, 0.25) 55%, rgba(251, 146, 60, 0) 75%);
+      animation: pulseRing 1.8s ease-out infinite;
+    }
+    .flyover-marker-core {
+      position: absolute; left: 6px; top: 6px; width: 16px; height: 16px; border-radius: 50%;
+      border: 2.5px solid #F8FAFC;
+      box-shadow: 0 0 14px rgba(34, 211, 238, 0.95);
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.7); opacity: 0.95; }
+      100% { transform: scale(1.75); opacity: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <script>
+    (function () {
+      var map = null;
+      var styleReady = false;
+      var currentStyleUrl = "mapbox://styles/mapbox/satellite-streets-v12";
+      var pendingRoute = null;
+      var pendingPhotos = [];
+      var routeCoords = [];
+      var currentQuality = { pixelRatioCap: 1.5, terrainExaggeration: 1.35, enableAtmosphere: true };
+      var currentColors = { start: "#22D3EE", mid: "#A855F7", end: "#FB923C" };
+      var startMarker = null;
+      var endMarker = null;
+      var photoMarkers = [];
+      var flyoverMarker = null;
+      var lastBounds = null;
+      var mapboxScriptLoaded = false;
+
+      var camState = { initialized: false, lat: 0, lng: 0, bearing: 0, pitch: 62, zoom: 14.2 };
+
+      function notify(method, arg) {
+        if (window.AndroidBridge && typeof window.AndroidBridge[method] === "function") {
+          try {
+            if (typeof arg === "undefined") window.AndroidBridge[method]();
+            else window.AndroidBridge[method](String(arg));
+          } catch (_) {}
+        }
+      }
+
+      function normalizeAngle(deg) {
+        var r = deg % 360;
+        return r < 0 ? r + 360 : r;
+      }
+
+      function lerpAngle(current, target, alpha) {
+        var diff = ((target - current + 540) % 360) - 180;
+        return normalizeAngle(current + diff * alpha);
+      }
+
+      function lerp(a, b, alpha) { return a + (b - a) * alpha; }
+
+      function applyQuality(quality) {
+        if (quality) currentQuality = quality;
+        if (!map || !styleReady) return;
+        try {
+          if (map.getSource("mapbox-dem")) {
+            map.setTerrain({ source: "mapbox-dem", exaggeration: currentQuality.terrainExaggeration || 1.35 });
+          }
+          if (currentQuality.enableAtmosphere) {
+            map.setFog({
+              range: [0.8, 8], color: "#1B3358", "high-color": "#0A172A",
+              "horizon-blend": 0.16, "space-color": "#060D1A", "star-intensity": 0.35
+            });
+          } else {
+            map.setFog(null);
+          }
+        } catch (err) {
+          notify("onError", "Error al ajustar calidad 3D: " + err.message);
+        }
+      }
+
+      function buildGeoJson(coords) {
+        return {
+          type: "Feature", properties: {},
+          geometry: { type: "LineString", coordinates: coords.length >= 2 ? coords : [[0, 0], [0, 0]] }
+        };
+      }
+
+      function ensureTerrainAndSky() {
+        if (!map.getSource("mapbox-dem")) {
+          map.addSource("mapbox-dem", {
+            type: "raster-dem", url: "mapbox://mapbox.mapbox-terrain-dem-v1", tileSize: 512, maxzoom: 14
+          });
+        }
+        if (!map.getLayer("sky")) {
+          map.addLayer({
+            id: "sky", type: "sky",
+            paint: { "sky-type": "atmosphere", "sky-atmosphere-sun": [0.0, 45.0], "sky-atmosphere-sun-intensity": 10 }
+          });
+        }
+        applyQuality(currentQuality);
+      }
+
+      function applyColors(colors) {
+        if (colors) currentColors = colors;
+        if (!map || !styleReady) return;
+        try {
+          if (map.getLayer("route-done-glow")) {
+            map.setPaintProperty("route-done-glow", "line-color", currentColors.start);
+          }
+          if (map.getLayer("route-done-line")) {
+            map.setPaintProperty("route-done-line", "line-gradient", [
+              "interpolate", ["linear"], ["line-progress"],
+              0.0, currentColors.start,
+              0.5, currentColors.mid,
+              1.0, currentColors.end
+            ]);
+          }
+          if (flyoverMarker) {
+            var core = flyoverMarker.getElement().querySelector(".flyover-marker-core");
+            if (core) {
+              core.style.background = "linear-gradient(135deg, " + currentColors.start + " 0%, " + currentColors.mid + " 55%, " + currentColors.end + " 100%)";
+            }
+          }
+        } catch (_) {}
+      }
+
+      function renderPhotoMarkers(photos) {
+        pendingPhotos = photos || [];
+        if (!map || !styleReady) return;
+        photoMarkers.forEach(function (m) { m.remove(); });
+        photoMarkers = [];
+        pendingPhotos.forEach(function (p) {
+          if (!isFinite(p.lat) || !isFinite(p.lng)) return;
+          var el = document.createElement("div");
+          el.className = "marker-photo";
+          el.textContent = "📷";
+          var m = new mapboxgl.Marker({ element: el }).setLngLat([p.lng, p.lat]).addTo(map);
+          photoMarkers.push(m);
+        });
+      }
+
+      function ensureFlyoverMarker(lngLat) {
+        if (!flyoverMarker) {
+          var el = document.createElement("div");
+          el.className = "flyover-marker";
+          el.innerHTML = '<div class="flyover-marker-pulse"></div><div class="flyover-marker-core"></div>';
+          var core = el.querySelector(".flyover-marker-core");
+          if (core) {
+            core.style.background = "linear-gradient(135deg, " + currentColors.start + " 0%, " + currentColors.mid + " 55%, " + currentColors.end + " 100%)";
+          }
+          flyoverMarker = new mapboxgl.Marker({ element: el, anchor: "center" }).setLngLat(lngLat).addTo(map);
+        } else {
+          flyoverMarker.setLngLat(lngLat);
+        }
+      }
+
+      function renderRoute(routePayload) {
+        if (!routePayload || !routePayload.coords || routePayload.coords.length < 2) return;
+        pendingRoute = routePayload;
+        routeCoords = routePayload.coords;
+        if (!map || !styleReady) return;
+
+        var fullGeoJson = buildGeoJson(routeCoords);
+        if (map.getSource("route-remaining")) {
+          map.getSource("route-remaining").setData(fullGeoJson);
+        } else {
+          map.addSource("route-remaining", { type: "geojson", data: fullGeoJson });
+          map.addLayer({
+            id: "route-remaining-line", type: "line", source: "route-remaining",
+            layout: { "line-join": "round", "line-cap": "round" },
+            paint: { "line-color": "#94A3B8", "line-width": 3.2, "line-opacity": 0.42 }
+          });
+        }
+
+        if (map.getSource("route-done")) {
+          map.getSource("route-done").setData(buildGeoJson([routeCoords[0], routeCoords[0]]));
+        } else {
+          map.addSource("route-done", { type: "geojson", lineMetrics: true, data: buildGeoJson(routeCoords) });
+          map.addLayer({
+            id: "route-done-glow", type: "line", source: "route-done",
+            layout: { "line-join": "round", "line-cap": "round" },
+            paint: { "line-color": currentColors.start, "line-width": 11, "line-opacity": 0.30, "line-blur": 4 }
+          });
+          map.addLayer({
+            id: "route-done-line", type: "line", source: "route-done",
+            layout: { "line-join": "round", "line-cap": "round" },
+            paint: {
+              "line-width": 4.6,
+              "line-gradient": [
+                "interpolate", ["linear"], ["line-progress"],
+                0.0, currentColors.start, 0.5, currentColors.mid, 1.0, currentColors.end
+              ]
+            }
+          });
+        }
+
+        if (startMarker) startMarker.remove();
+        if (endMarker) endMarker.remove();
+
+        var startEl = document.createElement("div");
+        startEl.className = "marker-start";
+        startEl.style.background = currentColors.start;
+        startMarker = new mapboxgl.Marker({ element: startEl }).setLngLat(routeCoords[0]).addTo(map);
+
+        var endEl = document.createElement("div");
+        endEl.className = "marker-end";
+        endEl.style.background = currentColors.end;
+        endMarker = new mapboxgl.Marker({ element: endEl }).setLngLat(routeCoords[routeCoords.length - 1]).addTo(map);
+
+        ensureFlyoverMarker(routeCoords[0]);
+        renderPhotoMarkers(pendingPhotos);
+        camState.initialized = false;
+        lastBounds = [[routePayload.minLon, routePayload.minLat], [routePayload.maxLon, routePayload.maxLat]];
+        fitRoute(true);
+      }
+
+      function setMapStyle(styleUrl) {
+        if (!styleUrl || styleUrl === currentStyleUrl) return;
+        currentStyleUrl = styleUrl;
+        if (!map) return;
+        styleReady = false;
+        map.setStyle(styleUrl);
+      }
+
+      function computeCompletedCoords(pointIndex, lng, lat) {
+        if (!routeCoords || routeCoords.length < 2) return [[lng, lat], [lng, lat]];
+        var maxIdx = Math.max(0, Math.min(pointIndex, routeCoords.length - 1));
+        var done = routeCoords.slice(0, maxIdx + 1);
+        var last = done[done.length - 1];
+        if (!last || Math.abs(last[0] - lng) > 1e-7 || Math.abs(last[1] - lat) > 1e-7) done.push([lng, lat]);
+        if (done.length < 2) done.push([lng, lat]);
+        return done;
+      }
+
+      function updateFollowCamera(payload) {
+        var targetLng = payload.lng, targetLat = payload.lat;
+        var progress = payload.progress || 0;
+        var baseBearing = payload.bearing || 0;
+        var isPlaying = !!payload.isPlaying;
+        var desiredBearing = normalizeAngle(baseBearing + Math.sin(progress * Math.PI * 3.0) * 18.0);
+        var terrainElev = 0;
+        try {
+          var queried = map.queryTerrainElevation([targetLng, targetLat], { exaggerated: true });
+          if (typeof queried === "number" && isFinite(queried)) terrainElev = queried;
+          else if (typeof payload.elevationMeters === "number" && isFinite(payload.elevationMeters)) {
+            terrainElev = payload.elevationMeters * (currentQuality.terrainExaggeration || 1.35);
+          }
+        } catch (_) {}
+
+        var elevationBoost = Math.max(0, Math.min(1.4, terrainElev / 2400.0));
+        var focusZoomBoost = payload.focusPhoto ? 0.85 : 0.0;
+        var desiredZoom = 14.35 - elevationBoost + focusZoomBoost;
+        var desiredPitch = (payload.focusPhoto ? 66.0 : 63.0) - Math.sin(progress * Math.PI * 2.0) * 4.0;
+        var alphaPos = isPlaying ? 0.14 : 0.42;
+        var alphaAngle = isPlaying ? 0.08 : 0.35;
+
+        if (!camState.initialized) {
+          camState = { initialized: true, lat: targetLat, lng: targetLng, bearing: desiredBearing, pitch: desiredPitch, zoom: desiredZoom };
+        } else {
+          camState.lat = lerp(camState.lat, targetLat, alphaPos);
+          camState.lng = lerp(camState.lng, targetLng, alphaPos);
+          camState.bearing = lerpAngle(camState.bearing, desiredBearing, alphaAngle);
+          camState.pitch = lerp(camState.pitch, desiredPitch, alphaAngle);
+          camState.zoom = lerp(camState.zoom, desiredZoom, alphaAngle);
+        }
+
+        try {
+          map.jumpTo({
+            center: [camState.lng, camState.lat], zoom: camState.zoom,
+            bearing: camState.bearing, pitch: camState.pitch,
+            padding: { top: 64, bottom: 255, left: 20, right: 20 }
+          });
+        } catch (_) {}
+      }
+
+      function updateFlyover(payload) {
+        if (!map || !styleReady || !payload) return;
+        if (!isFinite(payload.lng) || !isFinite(payload.lat)) return;
+        ensureFlyoverMarker([payload.lng, payload.lat]);
+        if (map.getSource("route-done")) {
+          map.getSource("route-done").setData(buildGeoJson(computeCompletedCoords(payload.pointIndex || 0, payload.lng, payload.lat)));
+        }
+        if (payload.followCamera) updateFollowCamera(payload);
+      }
+
+      function fitRoute(instant) {
+        if (!map || !lastBounds) return;
+        try {
+          map.fitBounds(lastBounds, {
+            padding: { top: 96, bottom: 295, left: 48, right: 48 },
+            pitch: 56, bearing: -18, duration: instant ? 0 : 850, maxZoom: 15.5
+          });
+        } catch (err) {
+          notify("onError", "No se pudo encuadrar la ruta: " + err.message);
+        }
+      }
+
+      function captureFrame() {
+        try {
+          if (!map || !styleReady) { notify("onSnapshot", ""); return; }
+          var dataUrl = map.getCanvas().toDataURL("image/jpeg", 0.80);
+          notify("onSnapshot", dataUrl);
+        } catch (_) {
+          notify("onSnapshot", "");
+        }
+      }
+
+      function initMap(config) {
+        if (!config || !config.token) { notify("onError", "Token de Mapbox vacío."); return; }
+        if (config.quality) currentQuality = config.quality;
+        if (config.colors) currentColors = config.colors;
+        if (config.styleUrl) currentStyleUrl = config.styleUrl;
+        if (config.route) pendingRoute = config.route;
+        if (config.photos) pendingPhotos = config.photos;
+
+        if (map) {
+          applyQuality(currentQuality);
+          applyColors(currentColors);
+          if (pendingRoute) renderRoute(pendingRoute);
+          return;
+        }
+
+        try {
+          mapboxgl.accessToken = config.token;
+          var cappedDpr = Math.min(window.devicePixelRatio || 1, currentQuality.pixelRatioCap || 1.5);
+          map = new mapboxgl.Map({
+            container: "map",
+            style: currentStyleUrl,
+            projection: "globe",
+            pitch: 56, bearing: -18, zoom: 12,
+            antialias: true,
+            preserveDrawingBuffer: true, // Obligatorio para capturar snapshots / canvas
+            pixelRatio: cappedDpr,
+            maxPitch: 80,
+            attributionControl: true
+          });
+
+          map.addControl(new mapboxgl.NavigationControl({ visualizePitch: true }), "top-right");
+
+          var onUserGesture = function (e) { if (e && e.originalEvent) notify("onUserMovedCamera"); };
+          map.on("dragstart", onUserGesture);
+          map.on("rotatestart", onUserGesture);
+
+          map.on("style.load", function () {
+            styleReady = true;
+            ensureTerrainAndSky();
+            if (pendingRoute) renderRoute(pendingRoute);
+            applyColors(currentColors);
+            notify("onReady");
+          });
+
+          map.on("error", function (e) {
+            var message = (e && e.error && e.error.message) ? e.error.message : "Error de renderizado Mapbox";
+            if (!styleReady) notify("onError", message);
+          });
+        } catch (err) {
+          notify("onError", "Error al iniciar Mapbox GL JS: " + err.message);
+        }
+      }
+
+      function loadMapboxAndInit(config) {
+        if (mapboxScriptLoaded && window.mapboxgl) { initMap(config); return; }
+        var script = document.createElement("script");
+        script.src = "https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js";
+        script.async = true;
+        script.onload = function () { mapboxScriptLoaded = true; initMap(config); };
+        script.onerror = function () { notify("onError", "No se pudo descargar Mapbox GL JS. Revisa tu conexión a internet."); };
+        document.head.appendChild(script);
+      }
+
+      window.video3dInit = loadMapboxAndInit;
+      window.video3dSetRoute = renderRoute;
+      window.video3dSetQuality = applyQuality;
+      window.video3dSetColors = applyColors;
+      window.video3dSetStyle = setMapStyle;
+      window.video3dSetPhotos = renderPhotoMarkers;
+      window.video3dUpdateFlyover = updateFlyover;
+      window.video3dCaptureFrame = captureFrame;
+      window.video3dRecenter = function () { camState.initialized = false; fitRoute(false); };
+    })();
+  </script>
+</body>
+</html>

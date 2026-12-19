@@ -1,0 +1,6 @@
+{
+  "name": "Video3D",
+  "description": "Convierte rutas GPX en vídeos de sobrevuelo 3D sobre mapa satélite con relieve, estadísticas y limpieza de datos GPS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
