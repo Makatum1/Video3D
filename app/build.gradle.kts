@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.time.LocalDate
+import java.util.Locale
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +18,12 @@ android {
     applicationId = "com.aistudio.video3d.kqvrmt"
     minSdk = 29
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val today = LocalDate.now()
+    val yy = today.year % 100
+    val mm = today.monthValue
+    val dd = today.dayOfMonth
+    versionCode = yy * 10000 + mm * 100 + dd
+    versionName = String.format(Locale.US, "%02d.%02d.%02d", yy, mm, dd)
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
