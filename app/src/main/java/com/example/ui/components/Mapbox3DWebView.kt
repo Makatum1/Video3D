@@ -20,11 +20,15 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,6 +80,7 @@ fun Mapbox3DWebView(
 ) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewInstanceKey by remember { mutableIntStateOf(0) }
     var pageLoaded by remember { mutableStateOf(false) }
     var mapReady by remember { mutableStateOf(false) }
 
@@ -100,7 +105,12 @@ fun Mapbox3DWebView(
             pageLoaded = false
             mapReady = false
             onStatusChanged(MapEngineStatus.Loading)
-            webViewRef?.loadUrl(MAP_ASSET_URL)
+            val current = webViewRef
+            if (current != null) {
+                current.loadUrl(MAP_ASSET_URL)
+            } else {
+                webViewInstanceKey++
+            }
         }
     }
 
@@ -178,9 +188,14 @@ fun Mapbox3DWebView(
     }
 
     LaunchedEffect(pageLoaded, flyoverSample) {
-        if (pageLoaded && flyoverSample != null) {
+        val sample = flyoverSample
+        if (pageLoaded && sample != null &&
+            sample.latitude.isFinite() &&
+            sample.longitude.isFinite() &&
+            sample.smoothedBearingDeg.isFinite()
+        ) {
             webViewRef?.evaluateJavascript(
-                "window.video3dMoveMarker && window.video3dMoveMarker(${flyoverSample.latitude},${flyoverSample.longitude},${flyoverSample.smoothedBearingDeg});",
+                "window.video3dMoveMarker && window.video3dMoveMarker(${sample.latitude},${sample.longitude},${sample.smoothedBearingDeg});",
                 null,
             )
         }
@@ -195,7 +210,7 @@ fun Mapbox3DWebView(
         }
     }
 
-    LaunchedEffect(pageLoaded, snapshotRequestNonce) {
+    LaunchedEffect(snapshotRequestNonce) {
         if (snapshotRequestNonce > 0) {
             if (pageLoaded) {
                 webViewRef?.evaluateJavascript(
@@ -208,9 +223,13 @@ fun Mapbox3DWebView(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(webViewInstanceKey) {
         onDispose {
+            mainHandler.removeCallbacksAndMessages(null)
             webViewRef?.apply {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                    runCatching { WebViewCompat.removeWebMessageListener(this, "AndroidWebMessage") }
+                }
                 removeJavascriptInterface("AndroidBridge")
                 stopLoading()
                 destroy()
@@ -219,6 +238,7 @@ fun Mapbox3DWebView(
         }
     }
 
+    key(webViewInstanceKey) {
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -245,34 +265,55 @@ fun Mapbox3DWebView(
                     builtInZoomControls = false
                     displayZoomControls = false
                 }
-                addJavascriptInterface(
-                    object {
-                        @JavascriptInterface
-                        fun onReady() {
-                            mainHandler.post {
-                                mapReady = true
-                                onStatusChanged(MapEngineStatus.Ready)
-                            }
+                fun handleBridgeEvent(method: String, arg: String?) {
+                    when (method) {
+                        "onReady" -> mainHandler.post {
+                            mapReady = true
+                            onStatusChanged(MapEngineStatus.Ready)
                         }
-
-                        @JavascriptInterface
-                        fun onError(message: String) {
-                            mainHandler.post { onStatusChanged(MapEngineStatus.Error(message)) }
+                        "onError" -> mainHandler.post {
+                            onStatusChanged(MapEngineStatus.Error(arg ?: "Error de mapa"))
                         }
-
-                        @JavascriptInterface
-                        fun onUserMovedCamera() {
-                            mainHandler.post { onUserMovedCamera() }
-                        }
-
-                        @JavascriptInterface
-                        fun onSnapshot(dataUrl: String) {
-                            val bmp = decodeDataUrl(dataUrl)
+                        "onUserMovedCamera" -> mainHandler.post { onUserMovedCamera() }
+                        "onSnapshot" -> {
+                            val bmp = decodeDataUrl(arg.orEmpty())
                             mainHandler.post { onSnapshotReady(bmp) }
                         }
-                    },
-                    "AndroidBridge",
-                )
+                    }
+                }
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                    WebViewCompat.addWebMessageListener(
+                        this,
+                        "AndroidWebMessage",
+                        setOf("https://$MAP_ASSET_DOMAIN"),
+                    ) { _, message, sourceOrigin, isMainFrame, _ ->
+                        if (!isMainFrame || sourceOrigin.toString() != "https://$MAP_ASSET_DOMAIN") return@addWebMessageListener
+                        val data = message.data ?: return@addWebMessageListener
+                        runCatching {
+                            val obj = JSONObject(data)
+                            val method = obj.optString("type")
+                            val arg = if (obj.isNull("payload")) null else obj.optString("payload")
+                            handleBridgeEvent(method, arg)
+                        }
+                    }
+                } else {
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onReady() = handleBridgeEvent("onReady", null)
+
+                            @JavascriptInterface
+                            fun onError(message: String) = handleBridgeEvent("onError", message)
+
+                            @JavascriptInterface
+                            fun onUserMovedCamera() = handleBridgeEvent("onUserMovedCamera", null)
+
+                            @JavascriptInterface
+                            fun onSnapshot(dataUrl: String) = handleBridgeEvent("onSnapshot", dataUrl)
+                        },
+                        "AndroidBridge",
+                    )
+                }
                 webChromeClient = object : WebChromeClient() {
                     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
                 }
@@ -293,7 +334,7 @@ fun Mapbox3DWebView(
                         if (isAllowedMapAssetUrl(uri.scheme, uri.host, uri.path)) {
                             return false
                         }
-                        if (uri.scheme == "https" || uri.scheme == "http") {
+                        if (uri.scheme == "https") {
                             runCatching {
                                 val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -317,7 +358,7 @@ fun Mapbox3DWebView(
                         super.onReceivedError(view, request, error)
                         if (request?.isForMainFrame == true) {
                             val msg = error?.description?.toString() ?: "Error al cargar el mapa"
-                            onStatusChanged(MapEngineStatus.Error(msg))
+                            mainHandler.post { onStatusChanged(MapEngineStatus.Error(msg)) }
                         }
                     }
 
@@ -330,9 +371,11 @@ fun Mapbox3DWebView(
                         val host = request?.url?.host.orEmpty()
                         val code = errorResponse?.statusCode ?: return
                         if (host.contains("mapbox.com") && (code == 401 || code == 403) && !mapReady) {
-                            onStatusChanged(
-                                MapEngineStatus.Error("Token de Mapbox no autorizado (HTTP $code)."),
-                            )
+                            mainHandler.post {
+                                onStatusChanged(
+                                    MapEngineStatus.Error("Token de Mapbox no autorizado (HTTP $code)."),
+                                )
+                            }
                         }
                     }
 
@@ -341,6 +384,16 @@ fun Mapbox3DWebView(
                         detail: RenderProcessGoneDetail?,
                     ): Boolean {
                         mainHandler.post {
+                            (view?.parent as? ViewGroup)?.removeView(view)
+                            runCatching {
+                                view?.stopLoading()
+                                view?.destroy()
+                            }
+                            if (webViewRef === view) {
+                                webViewRef = null
+                            }
+                            pageLoaded = false
+                            mapReady = false
                             onStatusChanged(
                                 MapEngineStatus.Error("El motor WebView se detuvo. Mostrando vista local."),
                             )
@@ -354,14 +407,28 @@ fun Mapbox3DWebView(
         },
         update = { view -> webViewRef = view },
     )
+    }
 }
 
-private fun decodeDataUrl(dataUrl: String): Bitmap? {
-    if (dataUrl.isBlank() || !dataUrl.contains(",")) return null
+private const val MAX_SNAPSHOT_BASE64_CHARS = 8_000_000
+private const val MAX_SNAPSHOT_DIM_PX = 2048
+private val SNAPSHOT_DATA_URL_PREFIX = Regex("^data:image/(jpeg|jpg|png|webp);base64,", RegexOption.IGNORE_CASE)
+
+internal fun decodeDataUrl(dataUrl: String): Bitmap? {
+    if (dataUrl.isBlank() || dataUrl.length > MAX_SNAPSHOT_BASE64_CHARS) return null
+    val match = SNAPSHOT_DATA_URL_PREFIX.find(dataUrl) ?: return null
     return try {
-        val base64 = dataUrl.substringAfter(",")
+        val base64 = dataUrl.substring(match.range.last + 1)
         val bytes = Base64.decode(base64, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > MAX_SNAPSHOT_DIM_PX || bounds.outHeight / sampleSize > MAX_SNAPSHOT_DIM_PX) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     } catch (_: Exception) {
         null
     }

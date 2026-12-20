@@ -186,9 +186,7 @@ class Video3DRepository(context: Context) {
     }
 
     suspend fun savePhotos(activityId: String, photos: List<RoutePhoto>) = withContext(Dispatchers.IO) {
-        dao.insertPhotos(photos.map { it.toEntity() })
-        val count = dao.getPhotosForActivityOnce(activityId).size
-        dao.updatePhotoCount(activityId, count)
+        dao.savePhotosAndCount(activityId, photos.map { it.toEntity() })
     }
 
     suspend fun updatePhotoPlacement(
@@ -208,55 +206,52 @@ class Video3DRepository(context: Context) {
     }
 
     suspend fun deletePhoto(activityId: String, photo: RoutePhoto) = withContext(Dispatchers.IO) {
-        dao.deletePhotoById(photo.id)
+        dao.deletePhotoAndCount(activityId, photo.id)
         runCatching { File(photo.filePath).delete() }
-        val count = dao.getPhotosForActivityOnce(activityId).size
-        dao.updatePhotoCount(activityId, count)
     }
 
     suspend fun exportBackupJson(output: OutputStream): Int = withContext(Dispatchers.IO) {
         val entities = dao.getAllActivitiesOnce()
-        val arr = JSONArray()
-        for (entity in entities) {
-            val ptsFile = File(entity.pointsJsonPath)
-            val pointsStr = if (ptsFile.exists()) ptsFile.readText() else "[]"
-            val obj = JSONObject().apply {
-                put("name", entity.name)
-                put("fileName", entity.fileName)
-                put("createdAt", entity.createdAt)
-                put("distanceMeters", entity.distanceMeters)
-                put("elevationGainMeters", entity.elevationGainMeters ?: JSONObject.NULL)
-                put("elevationLossMeters", entity.elevationLossMeters ?: JSONObject.NULL)
-                put("maxElevationMeters", entity.maxElevationMeters ?: JSONObject.NULL)
-                put("minElevationMeters", entity.minElevationMeters ?: JSONObject.NULL)
-                put("totalTimeMillis", entity.totalTimeMillis ?: JSONObject.NULL)
-                put("movingTimeMillis", entity.movingTimeMillis ?: JSONObject.NULL)
-                put("averageSpeedKmh", entity.averageSpeedKmh ?: JSONObject.NULL)
-                put("averagePaceMinPerKm", entity.averagePaceMinPerKm ?: JSONObject.NULL)
-                put("hasElevationData", entity.hasElevationData)
-                put("hasTimeData", entity.hasTimeData)
-                put("rawPointCount", entity.rawPointCount)
-                put("keptPointCount", entity.keptPointCount)
-                put("invalidRemoved", entity.invalidRemoved)
-                put("duplicatesRemoved", entity.duplicatesRemoved)
-                put("gpsJumpsRemoved", entity.gpsJumpsRemoved)
-                put("elevationSpikesClamped", entity.elevationSpikesClamped)
-                put("totalPauseMillis", entity.totalPauseMillis)
-                put("minLat", entity.minLat)
-                put("maxLat", entity.maxLat)
-                put("minLon", entity.minLon)
-                put("maxLon", entity.maxLon)
-                put("points", JSONArray(pointsStr))
+        output.bufferedWriter().use { writer ->
+            writer.write("{\"app\":\"Video3D\",\"version\":2,\"exportedAt\":")
+            writer.write(System.currentTimeMillis().toString())
+            writer.write(",\"activities\":[")
+            entities.forEachIndexed { index, entity ->
+                if (index > 0) writer.write(",")
+                val ptsFile = File(entity.pointsJsonPath)
+                val pointsStr = if (ptsFile.exists()) ptsFile.readText() else "[]"
+                val obj = JSONObject().apply {
+                    put("name", entity.name)
+                    put("fileName", entity.fileName)
+                    put("createdAt", entity.createdAt)
+                    put("distanceMeters", entity.distanceMeters)
+                    put("elevationGainMeters", entity.elevationGainMeters ?: JSONObject.NULL)
+                    put("elevationLossMeters", entity.elevationLossMeters ?: JSONObject.NULL)
+                    put("maxElevationMeters", entity.maxElevationMeters ?: JSONObject.NULL)
+                    put("minElevationMeters", entity.minElevationMeters ?: JSONObject.NULL)
+                    put("totalTimeMillis", entity.totalTimeMillis ?: JSONObject.NULL)
+                    put("movingTimeMillis", entity.movingTimeMillis ?: JSONObject.NULL)
+                    put("averageSpeedKmh", entity.averageSpeedKmh ?: JSONObject.NULL)
+                    put("averagePaceMinPerKm", entity.averagePaceMinPerKm ?: JSONObject.NULL)
+                    put("hasElevationData", entity.hasElevationData)
+                    put("hasTimeData", entity.hasTimeData)
+                    put("rawPointCount", entity.rawPointCount)
+                    put("keptPointCount", entity.keptPointCount)
+                    put("invalidRemoved", entity.invalidRemoved)
+                    put("duplicatesRemoved", entity.duplicatesRemoved)
+                    put("gpsJumpsRemoved", entity.gpsJumpsRemoved)
+                    put("elevationSpikesClamped", entity.elevationSpikesClamped)
+                    put("totalPauseMillis", entity.totalPauseMillis)
+                    put("minLat", entity.minLat)
+                    put("maxLat", entity.maxLat)
+                    put("minLon", entity.minLon)
+                    put("maxLon", entity.maxLon)
+                    put("points", JSONArray(pointsStr))
+                }
+                writer.write(obj.toString())
             }
-            arr.put(obj)
+            writer.write("]}")
         }
-        val root = JSONObject().apply {
-            put("app", "Video3D")
-            put("version", 2)
-            put("exportedAt", System.currentTimeMillis())
-            put("activities", arr)
-        }
-        output.bufferedWriter().use { it.write(root.toString()) }
         entities.size
     }
 

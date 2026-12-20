@@ -195,7 +195,7 @@ class FlyoverTimeline(
             val elapsed = if (hasTime && firstTime != null) {
                 LongArray(n) { idx ->
                     val t = pts[idx].timeEpochMillis
-                    if (t != null && t >= firstTime) t - firstTime else if (idx > 0) 0L else 0L
+                    if (t != null && t >= firstTime) t - firstTime else 0L
                 }.also { arr ->
                     // Rellenar huecos sin timestamp de forma monótona para evitar saltos en pantalla.
                     for (i in 1 until n) {

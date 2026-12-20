@@ -37,11 +37,17 @@ object AudioTrackManager {
 
         val trackId = UUID.randomUUID().toString()
         val destFile = File(dir, "$trackId.$ext")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(destFile).use { output -> input.copyTo(output) }
-        } ?: error("No se pudo leer el archivo de audio.")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output -> input.copyTo(output) }
+            } ?: error("No se pudo leer el archivo de audio.")
+        } catch (err: Exception) {
+            runCatching { destFile.delete() }
+            throw err
+        }
 
         if (!destFile.exists() || destFile.length() == 0L) {
+            runCatching { destFile.delete() }
             error("El archivo de audio está vacío.")
         }
 
@@ -163,6 +169,9 @@ object AudioTrackManager {
             val info = MediaCodec.BufferInfo()
             var sawInputEos = false
             var sawOutputEos = false
+            var eosRetries = 0
+            var isFloatPcm = format.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                format.getInteger(MediaFormat.KEY_PCM_ENCODING) == 4 // AudioFormat.ENCODING_PCM_FLOAT
 
             while (!sawOutputEos) {
                 if (!sawInputEos) {
@@ -184,21 +193,41 @@ object AudioTrackManager {
                 }
 
                 val outIdx = decoder.dequeueOutputBuffer(info, 10_000L)
-                if (outIdx >= 0) {
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = decoder.outputFormat
+                    isFloatPcm = outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                        outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == 4
+                } else if (outIdx >= 0) {
+                    eosRetries = 0
                     val outBuf = decoder.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0) {
+                        outBuf.position(info.offset)
+                        outBuf.limit(info.offset + info.size)
                         outBuf.order(ByteOrder.LITTLE_ENDIAN)
-                        val shortBuf = outBuf.asShortBuffer()
-                        val count = info.size / 2
                         var sumSq = 0.0
-                        val stride = (count / 256).coerceAtLeast(1)
                         var sampled = 0
-                        var i = 0
-                        while (i < count) {
-                            val v = shortBuf.get(i).toDouble() / 32768.0
-                            sumSq += v * v
-                            sampled++
-                            i += stride
+                        if (isFloatPcm) {
+                            val floatBuf = outBuf.asFloatBuffer()
+                            val count = info.size / 4
+                            val stride = (count / 256).coerceAtLeast(1)
+                            var i = 0
+                            while (i < count) {
+                                val v = floatBuf.get(i).toDouble().coerceIn(-1.0, 1.0)
+                                sumSq += v * v
+                                sampled++
+                                i += stride
+                            }
+                        } else {
+                            val shortBuf = outBuf.asShortBuffer()
+                            val count = info.size / 2
+                            val stride = (count / 256).coerceAtLeast(1)
+                            var i = 0
+                            while (i < count) {
+                                val v = shortBuf.get(i).toDouble() / 32768.0
+                                sumSq += v * v
+                                sampled++
+                                i += stride
+                            }
                         }
                         if (sampled > 0) {
                             val rms = sqrt(sumSq / sampled)
@@ -213,7 +242,8 @@ object AudioTrackManager {
                     decoder.releaseOutputBuffer(outIdx, false)
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) sawOutputEos = true
                 } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && sawInputEos) {
-                    break
+                    eosRetries++
+                    if (eosRetries > 50) break
                 }
             }
 

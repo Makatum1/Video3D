@@ -12,6 +12,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
@@ -87,7 +89,7 @@ interface ActivityDao {
     @Query("SELECT * FROM activities WHERE id = :id LIMIT 1")
     suspend fun getActivityById(id: String): ActivityEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertActivity(entity: ActivityEntity)
 
     @Query("DELETE FROM activities WHERE id = :id")
@@ -118,6 +120,20 @@ interface ActivityDao {
 
     @Query("DELETE FROM activity_photos WHERE id = :photoId")
     suspend fun deletePhotoById(photoId: String)
+
+    @Transaction
+    suspend fun savePhotosAndCount(activityId: String, photos: List<PhotoEntity>) {
+        insertPhotos(photos)
+        val count = getPhotosForActivityOnce(activityId).size
+        updatePhotoCount(activityId, count)
+    }
+
+    @Transaction
+    suspend fun deletePhotoAndCount(activityId: String, photoId: String) {
+        deletePhotoById(photoId)
+        val count = getPhotosForActivityOnce(activityId).size
+        updatePhotoCount(activityId, count)
+    }
 }
 
 @Database(

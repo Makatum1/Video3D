@@ -52,7 +52,7 @@ object GpxCleaner {
             }
         }
 
-        if (valid.size <= 2) {
+        if (valid.size <= 1) {
             return CleanResult(
                 cleanedPoints = valid,
                 report = CleaningReport(
@@ -318,7 +318,10 @@ object GpxCleaner {
         val refLat = points.sumOf { it.latitude } / n
         val refLon = points.first().longitude
         val cosLat = cos(Math.toRadians(refLat))
-        val xs = DoubleArray(n) { i -> Math.toRadians(points[i].longitude - refLon) * EARTH_RADIUS_METERS * cosLat }
+        val xs = DoubleArray(n) { i ->
+            val lonDiff = ((points[i].longitude - refLon + 540.0) % 360.0) - 180.0
+            Math.toRadians(lonDiff) * EARTH_RADIUS_METERS * cosLat
+        }
         val ys = DoubleArray(n) { i -> Math.toRadians(points[i].latitude - refLat) * EARTH_RADIUS_METERS }
 
         val mandatoryList = mandatory.toList()

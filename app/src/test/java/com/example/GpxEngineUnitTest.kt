@@ -268,4 +268,27 @@ class GpxEngineUnitTest {
         }
         assertEquals(5_000, GpxCleaner.simplifyForMap(mediumGpx, com.example.data.QualityPreset.MEDIUM.maxMapPoints).size)
     }
+
+    @Test
+    fun gpxParserPrefersTrackNameOverAuthorAndParsesLocalMillis() {
+        val gpx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <gpx version="1.1">
+              <metadata><author><name>Autor Ignorado</name></author></metadata>
+              <trk>
+                <name>Ruta Real</name>
+                <trkseg>
+                  <trkpt lat="40.0" lon="-3.7"><ele>700</ele><time>2026-05-10T08:30:00.123</time></trkpt>
+                  <trkpt lat="40.001" lon="-3.7"><ele>710</ele><time>2026-05-10T08:31:00.5</time></trkpt>
+                </trkseg>
+              </trk>
+            </gpx>
+        """.trimIndent()
+        val parsed = GpxParser.parse(gpx.byteInputStream())
+        assertEquals("Ruta Real", parsed.name)
+        assertEquals(2, parsed.points.size)
+        assertNotNull(parsed.points[0].timeEpochMillis)
+        assertNotNull(parsed.points[1].timeEpochMillis)
+        assertTrue(parsed.points[1].timeEpochMillis!! > parsed.points[0].timeEpochMillis!!)
+    }
 }

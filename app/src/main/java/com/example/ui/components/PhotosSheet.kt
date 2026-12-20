@@ -592,20 +592,25 @@ private fun RoutePinDragCanvas(
         SamplePuigCampana.containsRoute(route)
     }
 
-    val mapBitmap = remember(isPuigRoute, mapStyle) {
-        if (!isPuigRoute) return@remember null
-        val resId = when (mapStyle) {
-            MapStylePreset.NORMAL -> R.drawable.map_puig_campana_normal
-            MapStylePreset.SATELLITE -> R.drawable.map_puig_campana_satelite
-            MapStylePreset.OUTDOORS, MapStylePreset.DARK -> R.drawable.map_puig_campana_relieve
-        }
-        runCatching {
-            val opts = BitmapFactory.Options().apply {
-                inScaled = false
-                inSampleSize = 2
+    val mapBitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, key1 = isPuigRoute, key2 = mapStyle) {
+        value = if (!isPuigRoute) {
+            null
+        } else {
+            val resId = when (mapStyle) {
+                MapStylePreset.NORMAL -> R.drawable.map_puig_campana_normal
+                MapStylePreset.SATELLITE -> R.drawable.map_puig_campana_satelite
+                MapStylePreset.OUTDOORS, MapStylePreset.DARK -> R.drawable.map_puig_campana_relieve
             }
-            BitmapFactory.decodeResource(context.resources, resId, opts)
-        }.getOrNull()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val opts = BitmapFactory.Options().apply {
+                        inScaled = false
+                        inSampleSize = 2
+                    }
+                    BitmapFactory.decodeResource(context.resources, resId, opts)
+                }.getOrNull()
+            }
+        }
     }
     DisposableEffect(mapBitmap) {
         onDispose {

@@ -186,7 +186,7 @@ object PhotoExifManager {
                 val estimatedTimeMs: Long?,
             )
 
-            val candidates = ArrayList<SegmentCandidate>(pts.size - 1)
+            val candidates = if (takenAtMillis != null) ArrayList<SegmentCandidate>(pts.size - 1) else null
             var minDist = Double.MAX_VALUE
             var bestCandidate: SegmentCandidate? = null
 
@@ -216,15 +216,20 @@ object PhotoExifManager {
                     p0.timeEpochMillis ?: p1.timeEpochMillis
                 }
 
-                val candidate = SegmentCandidate(d, progress, estTime)
-                candidates.add(candidate)
-                if (d < minDist) {
+                if (candidates != null) {
+                    val candidate = SegmentCandidate(d, progress, estTime)
+                    candidates.add(candidate)
+                    if (d < minDist) {
+                        minDist = d
+                        bestCandidate = candidate
+                    }
+                } else if (d < minDist) {
                     minDist = d
-                    bestCandidate = candidate
+                    bestCandidate = SegmentCandidate(d, progress, estTime)
                 }
             }
 
-            val chosen = if (takenAtMillis != null && bestCandidate != null) {
+            val chosen = if (takenAtMillis != null && bestCandidate != null && candidates != null) {
                 val threshold = if (minDist <= OUTSIDE_ROUTE_THRESHOLD_METERS) {
                     minOf(minDist + LOOP_DISAMBIGUATION_DISTANCE_METERS, OUTSIDE_ROUTE_THRESHOLD_METERS)
                 } else {
@@ -353,6 +358,14 @@ object PhotoExifManager {
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
         }
 
         val transformed = try {
@@ -362,10 +375,12 @@ object PhotoExifManager {
         }
         if (transformed !== decoded) decoded.recycle()
 
-        return FileOutputStream(outFile).use { fos ->
-            val ok = transformed.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
+        return try {
+            FileOutputStream(outFile).use { fos ->
+                transformed.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
+            }
+        } finally {
             transformed.recycle()
-            ok
         }
     }
 

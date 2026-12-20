@@ -1,16 +1,18 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
--->
+<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="file" path="exports/" />
+        <exclude domain="database" path="video3d_local.db" />
+        <exclude domain="sharedpref" path="video3d_prefs.xml" />
+        <exclude domain="file" path="routes/" />
+        <exclude domain="file" path="raw_gpx/" />
         <exclude domain="file" path="photos/" />
         <exclude domain="file" path="audio/" />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="file" path="exports/" />
+        <exclude domain="database" path="video3d_local.db" />
+        <exclude domain="sharedpref" path="video3d_prefs.xml" />
+        <exclude domain="file" path="routes/" />
+        <exclude domain="file" path="raw_gpx/" />
         <exclude domain="file" path="photos/" />
         <exclude domain="file" path="audio/" />
     </device-transfer>

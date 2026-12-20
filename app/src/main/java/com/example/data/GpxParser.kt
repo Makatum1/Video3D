@@ -114,9 +114,15 @@ object GpxParser {
 
                     when (tag) {
                         "name" -> {
-                            // Ignorar <name> de waypoints (<wpt>) y de puntos individuales.
-                            if (!inPoint && !inWaypoint && routeName.isNullOrBlank() && text.isNotEmpty() && (inTrack || inRoute || inMetadata)) {
-                                routeName = text
+                            // Priorizar <trk>/<rte> frente a <metadata> e ignorar <wpt>, puntos o subetiquetas (<author>).
+                            if (!inPoint && !inWaypoint && text.isNotEmpty()) {
+                                if (inTrack || inRoute) {
+                                    if (routeName.isNullOrBlank() || parser.depth <= 3) {
+                                        routeName = text
+                                    }
+                                } else if (inMetadata && routeName.isNullOrBlank() && parser.depth == 3) {
+                                    routeName = text
+                                }
                             }
                         }
 
@@ -214,11 +220,10 @@ object GpxParser {
         val dotIdx = normalized.indexOf('.')
         if (dotIdx >= 0) {
             val tzPos = normalized.indexOfAny(charArrayOf('+', '-'), startIndex = dotIdx)
-            if (tzPos > dotIdx) {
-                val frac = normalized.substring(dotIdx + 1, tzPos)
-                val millis = frac.padEnd(3, '0').take(3)
-                normalized = normalized.substring(0, dotIdx + 1) + millis + normalized.substring(tzPos)
-            }
+            val endPos = if (tzPos > dotIdx) tzPos else normalized.length
+            val frac = normalized.substring(dotIdx + 1, endPos)
+            val millis = frac.padEnd(3, '0').take(3)
+            normalized = normalized.substring(0, dotIdx + 1) + millis + normalized.substring(endPos)
         }
 
         for (sdf in formatters) {

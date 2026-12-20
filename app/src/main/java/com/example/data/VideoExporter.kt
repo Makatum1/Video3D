@@ -333,10 +333,11 @@ object VideoExporter {
                     if (triesWithoutOutput > EOS_MAX_EMPTY_TRIES) break
                 }
                 outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    if (started) break
-                    curTrack = muxer.addTrack(codec.outputFormat)
-                    muxer.start()
-                    started = true
+                    if (!started) {
+                        curTrack = muxer.addTrack(codec.outputFormat)
+                        muxer.start()
+                        started = true
+                    }
                 }
                 outIdx >= 0 -> {
                     triesWithoutOutput = 0
@@ -1142,12 +1143,16 @@ object VideoExporter {
             val fBuf = terrainFrameBuf
             val yBuf = terrainYBuf
             var projectAnchor: ((Float) -> Pair<Float, Float>?)? = null
-            if (assets != null && !assets.bitmap.isRecycled && puigRoutePts.size >= 2) {
+            if (assets != null && !assets.bitmap.isRecycled && puigRoutePts.size >= 2 && timeline.cumulativeDistancesMeters.isNotEmpty()) {
                 val isNormal = mapStyle == MapStylePreset.NORMAL
                 val exactIdx = sample.pointIndex.coerceIn(0, puigRoutePts.lastIndex)
                 val nextIdx = (exactIdx + 1).coerceAtMost(puigRoutePts.lastIndex)
-                val d0 = timeline.cumulativeDistancesMeters[exactIdx.coerceIn(0, timeline.cumulativeDistancesMeters.lastIndex)]
-                val d1 = timeline.cumulativeDistancesMeters[nextIdx.coerceIn(0, timeline.cumulativeDistancesMeters.lastIndex)]
+                val d0 = if (timeline.cumulativeDistancesMeters.isNotEmpty()) {
+                    timeline.cumulativeDistancesMeters[exactIdx.coerceIn(0, timeline.cumulativeDistancesMeters.lastIndex)]
+                } else 0.0
+                val d1 = if (timeline.cumulativeDistancesMeters.isNotEmpty()) {
+                    timeline.cumulativeDistancesMeters[nextIdx.coerceIn(0, timeline.cumulativeDistancesMeters.lastIndex)]
+                } else 0.0
                 val frac = if (d1 - d0 > 1e-6) ((sample.distanceMeters - d0) / (d1 - d0)).toFloat().coerceIn(0f, 1f) else 0f
                 val heading = if (isNormal) {
                     (-Math.PI / 2.0).toFloat()
@@ -1328,8 +1333,12 @@ object VideoExporter {
                 // Vista siempre arriba (heading-up): el mapa gira y se mueve bajo el punto activo.
                 val exactIdx = (sample.pointIndex).coerceIn(0, (smoothHeadings.size - 1).coerceAtLeast(0))
                 val nextIdx = (exactIdx + 1).coerceAtMost((smoothHeadings.size - 1).coerceAtLeast(0))
-                val d0 = timeline.cumulativeDistancesMeters[exactIdx.coerceIn(0, timeline.cumulativeDistancesMeters.lastIndex)]
-                val d1 = timeline.cumulativeDistancesMeters[nextIdx.coerceIn(0, timeline.cumulativeDistancesMeters.lastIndex)]
+                val d0 = if (timeline.cumulativeDistancesMeters.isNotEmpty()) {
+                    timeline.cumulativeDistancesMeters[exactIdx.coerceIn(0, timeline.cumulativeDistancesMeters.lastIndex)]
+                } else 0.0
+                val d1 = if (timeline.cumulativeDistancesMeters.isNotEmpty()) {
+                    timeline.cumulativeDistancesMeters[nextIdx.coerceIn(0, timeline.cumulativeDistancesMeters.lastIndex)]
+                } else 0.0
                 val frac = if (d1 - d0 > 1e-6) ((sample.distanceMeters - d0) / (d1 - d0)).toFloat().coerceIn(0f, 1f) else 0f
                 val yaw = if (smoothHeadings.isNotEmpty()) {
                     lerpAngle(smoothHeadings[exactIdx], smoothHeadings[nextIdx], frac)

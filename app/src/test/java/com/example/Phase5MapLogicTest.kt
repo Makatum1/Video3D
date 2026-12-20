@@ -2,14 +2,17 @@ package com.example
 
 import com.example.data.CleaningReport
 import com.example.data.FlyoverTimeline
+import com.example.data.GpxCleaner
 import com.example.data.GpxPoint
 import com.example.data.ImportedRoute
 import com.example.data.RouteStatsCalculator
 import com.example.ui.components.MAP_ASSET_DOMAIN
 import com.example.ui.components.MAP_ASSET_PATH
+import com.example.ui.components.decodeDataUrl
 import com.example.ui.components.isAllowedMapAssetUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -62,5 +65,32 @@ class Phase5MapLogicTest {
         assertTrue(end.pointIndex >= mid.pointIndex)
         assertEquals(points.first().latitude, start.latitude, 1e-6)
         assertEquals(points.last().latitude, end.latitude, 1e-6)
+    }
+
+    @Test
+    fun decodeDataUrlRejectsMalformedOrNonImagePayloads() {
+        assertNull(decodeDataUrl(""))
+        assertNull(decodeDataUrl("not-a-data-url"))
+        assertNull(decodeDataUrl("data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="))
+        assertNull(decodeDataUrl("data:image/jpeg;base64,invalid_base64!!!"))
+    }
+
+    @Test
+    fun gpxCleanerDeduplicatesTwoPointTrackAndSimplifiesAntimeridian() {
+        val twoDup = listOf(
+            GpxPoint(40.0, -3.7, 100.0, 1000L),
+            GpxPoint(40.0, -3.7, 100.0, 2000L),
+        )
+        val res = GpxCleaner.clean(twoDup)
+        assertEquals(1, res.cleanedPoints.size)
+        assertEquals(1, res.report.duplicatesRemoved)
+
+        val antimeridian = listOf(
+            GpxPoint(0.0, 179.99, 10.0, 1000L),
+            GpxPoint(0.05, -179.99, 20.0, 2000L),
+            GpxPoint(0.0, -179.98, 10.0, 3000L),
+        )
+        val simplified = GpxCleaner.simplifyForMap(antimeridian, maxPoints = 3)
+        assertEquals(3, simplified.size)
     }
 }

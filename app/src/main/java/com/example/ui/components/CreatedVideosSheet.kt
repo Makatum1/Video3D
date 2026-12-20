@@ -202,6 +202,12 @@ private fun CreatedVideoCard(
     val thumbnail by produceState<Bitmap?>(initialValue = null, key1 = video.filePath, key2 = video.lastModifiedMillis) {
         value = VideoExporter.loadVideoThumbnail(File(video.filePath))
     }
+    androidx.compose.runtime.DisposableEffect(thumbnail) {
+        val current = thumbnail
+        onDispose {
+            runCatching { current?.recycle() }
+        }
+    }
 
     Surface(
         color = NavyElevated.copy(alpha = 0.82f),

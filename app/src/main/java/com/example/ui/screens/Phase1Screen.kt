@@ -59,8 +59,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -142,6 +146,21 @@ fun Phase1Screen(
         resolvedDurationMs = resolvedDurationMs,
     )
 
+    // Pausar reproducción y audio si la app pasa a segundo plano
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentIsPlaying by rememberUpdatedState(state.isPlaying)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                if (currentIsPlaying) {
+                    viewModel.togglePlayPause()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     // Reloj de animación sincronizado con la tasa de refresco
     LaunchedEffect(state.isPlaying) {
         if (!state.isPlaying) return@LaunchedEffect
@@ -193,9 +212,8 @@ fun Phase1Screen(
         if (uri != null) viewModel.importBackupFromUri(uri)
     }
 
-    BackHandler(enabled = state.previewVideo != null || state.activeSheet != ActiveSheet.NONE || route != null) {
+    BackHandler(enabled = state.activeSheet != ActiveSheet.NONE || route != null) {
         when {
-            state.previewVideo != null -> viewModel.closeVideoPreview()
             state.activeSheet != ActiveSheet.NONE -> {
                 if (state.exportStatus is ExportStatus.Encoding) {
                     viewModel.cancelExport()
@@ -785,6 +803,7 @@ private fun AudioPreviewSyncEffect(
     resolvedDurationMs: Long,
 ) {
     val playback by playbackState.collectAsStateWithLifecycle()
+    val latestProgress by rememberUpdatedState(playback.progress)
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var preparedTrackId by remember { mutableStateOf<String?>(null) }
 
@@ -827,37 +846,38 @@ private fun AudioPreviewSyncEffect(
         }
     }
 
-    LaunchedEffect(isPlaying, audioTrack, playback.progress, preparedTrackId, resolvedDurationMs) {
+    LaunchedEffect(isPlaying, audioTrack, preparedTrackId, resolvedDurationMs) {
         val player = mediaPlayer ?: return@LaunchedEffect
         val track = audioTrack ?: return@LaunchedEffect
         if (preparedTrackId != track.id) return@LaunchedEffect
 
-        val videoTimeMs = (playback.progress * resolvedDurationMs).toLong()
         if (!isPlaying) {
             runCatching { if (player.isPlaying) player.pause() }
             return@LaunchedEffect
         }
 
-        if (videoTimeMs < track.offsetMs) {
-            runCatching { if (player.isPlaying) player.pause() }
-            return@LaunchedEffect
-        }
-
         val clipLen = track.effectiveDurationMs
-        val elapsedInAudio = videoTimeMs - track.offsetMs
-        if (!track.loopToFit && elapsedInAudio >= clipLen) {
-            runCatching { if (player.isPlaying) player.pause() }
-            return@LaunchedEffect
-        }
-
-        val desiredMs = (track.trimStartMs + (elapsedInAudio % clipLen)).toInt()
-        val gain = AudioTrackManager.computeGainAt(track, videoTimeMs, resolvedDurationMs)
-        runCatching {
-            player.setVolume(gain, gain)
-            if (abs(player.currentPosition - desiredMs) > 650) {
-                player.seekTo(desiredMs)
+        while (true) {
+            val videoTimeMs = (latestProgress * resolvedDurationMs).toLong()
+            if (videoTimeMs < track.offsetMs) {
+                runCatching { if (player.isPlaying) player.pause() }
+            } else {
+                val elapsedInAudio = videoTimeMs - track.offsetMs
+                if (!track.loopToFit && elapsedInAudio >= clipLen) {
+                    runCatching { if (player.isPlaying) player.pause() }
+                } else {
+                    val desiredMs = (track.trimStartMs + (elapsedInAudio % clipLen)).toInt()
+                    val gain = AudioTrackManager.computeGainAt(track, videoTimeMs, resolvedDurationMs)
+                    runCatching {
+                        player.setVolume(gain, gain)
+                        if (abs(player.currentPosition - desiredMs) > 650) {
+                            player.seekTo(desiredMs)
+                        }
+                        if (!player.isPlaying) player.start()
+                    }
+                }
             }
-            if (!player.isPlaying) player.start()
+            delay(200L)
         }
     }
 }

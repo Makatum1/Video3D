@@ -75,12 +75,14 @@ fun HistorySheet(
 ) {
     var pendingDelete by remember { mutableStateOf<ActivityEntity?>(null) }
 
-    val filtered = if (searchQuery.isBlank()) {
-        activities
-    } else {
-        val q = searchQuery.trim().lowercase(Locale.ROOT)
-        activities.filter {
-            it.name.lowercase(Locale.ROOT).contains(q) || it.fileName.lowercase(Locale.ROOT).contains(q)
+    val filtered = remember(activities, searchQuery) {
+        if (searchQuery.isBlank()) {
+            activities
+        } else {
+            val q = searchQuery.trim().lowercase(Locale.ROOT)
+            activities.filter {
+                it.name.lowercase(Locale.ROOT).contains(q) || it.fileName.lowercase(Locale.ROOT).contains(q)
+            }
         }
     }
 

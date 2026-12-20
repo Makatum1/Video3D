@@ -271,6 +271,7 @@ object AudioMuxerHelper {
         var muxer: MediaMuxer? = null
         var started = false
         var trackIdx = -1
+        var muxerStopped = false
         return try {
             encoder = MediaCodec.createEncoderByType(AAC_MIME).apply {
                 configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -278,10 +279,8 @@ object AudioMuxerHelper {
             }
             muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val info = MediaCodec.BufferInfo()
-            val pcmBytes = ByteArray(pcmStereo.size * 2)
-            ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcmStereo)
 
-            var offset = 0
+            var shortOffset = 0
             val bytesPerFrame = TARGET_CHANNELS * 2
             var inputDone = false
             var outputDone = false
@@ -294,20 +293,23 @@ object AudioMuxerHelper {
                         val buf = encoder.getInputBuffer(inIdx)
                         if (buf != null) {
                             buf.clear()
-                            if (offset >= pcmBytes.size) {
+                            if (shortOffset >= pcmStereo.size) {
                                 encoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
-                                val rawToCopy = minOf(buf.remaining(), pcmBytes.size - offset)
-                                val toCopy = (rawToCopy / bytesPerFrame) * bytesPerFrame
-                                if (toCopy <= 0) {
+                                val maxBytes = (buf.remaining() / bytesPerFrame) * bytesPerFrame
+                                val shortsToCopy = minOf(maxBytes / 2, pcmStereo.size - shortOffset)
+                                val alignedShorts = (shortsToCopy / TARGET_CHANNELS) * TARGET_CHANNELS
+                                if (alignedShorts <= 0) {
                                     encoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                     inputDone = true
                                 } else {
-                                    buf.put(pcmBytes, offset, toCopy)
-                                    val ptsUs = ((offset.toLong() / bytesPerFrame) * 1_000_000L) / TARGET_SAMPLE_RATE
-                                    encoder.queueInputBuffer(inIdx, 0, toCopy, ptsUs, 0)
-                                    offset += toCopy
+                                    buf.order(ByteOrder.LITTLE_ENDIAN)
+                                    buf.asShortBuffer().put(pcmStereo, shortOffset, alignedShorts)
+                                    val bytesCopied = alignedShorts * 2
+                                    val ptsUs = ((shortOffset.toLong() / TARGET_CHANNELS) * 1_000_000L) / TARGET_SAMPLE_RATE
+                                    encoder.queueInputBuffer(inIdx, 0, bytesCopied, ptsUs, 0)
+                                    shortOffset += alignedShorts
                                 }
                             }
                         }
@@ -339,7 +341,11 @@ object AudioMuxerHelper {
                     }
                 }
             }
-            started && outFile.length() > 0L
+            if (started) {
+                muxer.stop()
+                muxerStopped = true
+            }
+            started && muxerStopped && outFile.length() > 0L
         } catch (err: Exception) {
             Log.e(TAG, "Error codificando AAC: ${err.message}")
             false
@@ -347,7 +353,7 @@ object AudioMuxerHelper {
             runCatching { encoder?.stop() }
             runCatching { encoder?.release() }
             runCatching {
-                if (started) muxer?.stop()
+                if (started && !muxerStopped) muxer?.stop()
                 muxer?.release()
             }
         }

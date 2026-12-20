@@ -17,11 +17,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -39,6 +44,7 @@ import com.example.data.FlyoverSample
 import com.example.data.FlyoverTimeline
 import com.example.data.ImportedRoute
 import com.example.data.MapStylePreset
+import com.example.data.PuigDemGrid
 import com.example.data.QualityPreset
 import com.example.data.RouteColorTheme
 import com.example.data.RoutePhoto
@@ -49,6 +55,7 @@ import com.example.ui.theme.NavyBorder
 import com.example.ui.theme.NavyGlass
 import com.example.ui.theme.NavySurface
 import com.example.ui.theme.SlateMuted
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -91,13 +98,23 @@ fun Local3DRoutePreview(
     }
 
     if (hasBundledMap) {
-        val demGrid = remember { SamplePuigCampana.loadDemGrid(context) }
-        val assets = remember(mapStyle, demGrid) {
-            PuigCampanaMapAssets.load(context, mapStyle, demGrid)
+        val demGrid by produceState<PuigDemGrid?>(initialValue = null, key1 = hasBundledMap) {
+            value = withContext(Dispatchers.IO) { SamplePuigCampana.loadDemGrid(context) }
         }
-        if (assets != null) {
+        val assets by produceState<PuigCampanaMapAssets?>(initialValue = null, key1 = mapStyle, key2 = demGrid) {
+            val grid = demGrid ?: return@produceState
+            value = withContext(Dispatchers.IO) { PuigCampanaMapAssets.load(context, mapStyle, grid) }
+        }
+        DisposableEffect(assets) {
+            val current = assets
+            onDispose {
+                runCatching { current?.bitmap?.recycle() }
+            }
+        }
+        val loadedAssets = assets
+        if (loadedAssets != null) {
             PuigCampanaOfflineMapView(
-                assets = assets,
+                assets = loadedAssets,
                 route = route,
                 timeline = timeline,
                 photos = photos,
@@ -224,20 +241,25 @@ private fun PuigCampanaOfflineMapView(
             val targetEle = assets.sampleElevationMeters(flyoverSample.latitude, flyoverSample.longitude)
             val idx = flyoverSample.pointIndex.coerceIn(0, smoothHeadings.lastIndex.coerceAtLeast(0))
             val targetHeading = smoothHeadings.getOrElse(idx) { headingRad }
-            // Ancla directamente al marcador para que nunca quede detrás de la cámara en giros de 180° en cima.
-            focusX = targetX
-            focusY = targetY
-            focusEle += (targetEle - focusEle) * 0.45f
-            val nextHeading = lerpAngle(headingRad, targetHeading, 0.18f)
-            var turnDelta = nextHeading - headingRad
-            while (turnDelta > Math.PI) turnDelta -= (2.0 * Math.PI).toFloat()
-            while (turnDelta < -Math.PI) turnDelta += (2.0 * Math.PI).toFloat()
-            headingRad += turnDelta.coerceIn(-0.14f, 0.14f)
             val focusActive = focusCameraOnPhotos && activePhotoCards.isNotEmpty()
             val targetDist = if (focusActive) 265f else 350f
-            followDist += (targetDist - followDist) * 0.18f
             val targetNormalZoom = if (focusActive) 2.25f else 1.78f
-            normalZoom += (targetNormalZoom - normalZoom) * 0.18f
+            focusX = targetX
+            focusY = targetY
+            for (step in 0 until 24) {
+                focusEle += (targetEle - focusEle) * 0.45f
+                val nextHeading = lerpAngle(headingRad, targetHeading, 0.18f)
+                var turnDelta = nextHeading - headingRad
+                while (turnDelta > Math.PI) turnDelta -= (2.0 * Math.PI).toFloat()
+                while (turnDelta < -Math.PI) turnDelta += (2.0 * Math.PI).toFloat()
+                headingRad += turnDelta.coerceIn(-0.14f, 0.14f)
+                followDist += (targetDist - followDist) * 0.18f
+                normalZoom += (targetNormalZoom - normalZoom) * 0.18f
+                if (abs(targetEle - focusEle) < 0.5f && abs(turnDelta) < 0.005f && abs(targetDist - followDist) < 0.5f && abs(targetNormalZoom - normalZoom) < 0.005f) {
+                    break
+                }
+                delay(16L)
+            }
         }
     }
 
@@ -245,6 +267,9 @@ private fun PuigCampanaOfflineMapView(
     val rw = 300
     val rh = 533
     val renderBitmap = remember { Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888) }
+    DisposableEffect(Unit) {
+        onDispose { runCatching { renderBitmap.recycle() } }
+    }
     val frameBuf = remember { IntArray(rw * rh) }
     val yBuffer = remember { IntArray(rw) }
     val blitPaint = remember { AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG) }
@@ -606,9 +631,7 @@ private fun Wireframe3DPreview(
     LaunchedEffect(markerNormalized, followCamera, flyoverSample?.pointIndex, focusCameraOnPhotos, activePhotoCards.size, isNormalMode) {
         if (followCamera && markerNormalized != null && flyoverSample != null) {
             val focusActive = focusCameraOnPhotos && activePhotoCards.isNotEmpty()
-            camFocusX += (markerNormalized.first - camFocusX) * 0.22f
-            camFocusY += (markerNormalized.second - camFocusY) * 0.22f
-            camFocusZ += ((if (isNormalMode) 0f else markerNormalized.third * 0.48f) - camFocusZ) * 0.20f
+            val targetZ = if (isNormalMode) 0f else markerNormalized.third * 0.48f
             val pts = geoSpace.pts
             val curIdx = flyoverSample.pointIndex.coerceIn(0, pts.lastIndex.coerceAtLeast(0))
             val lookBack = (curIdx - 2).coerceAtLeast(0)
@@ -616,9 +639,24 @@ private fun Wireframe3DPreview(
             val dx = if (pts.size >= 2) pts[lookAhead].first - pts[lookBack].first else 0f
             val dy = if (pts.size >= 2) pts[lookAhead].second - pts[lookBack].second else -1f
             val targetYaw = if (hypot(dx, dy) > 1e-4f) atan2(-dx, -dy) else yaw
-            yaw = lerpAngle(yaw, targetYaw, 0.12f)
-            pitch += ((if (isNormalMode) 1.50f else 0.72f) - pitch) * 0.08f
-            zoom += ((if (focusActive) 1.56f else 1.34f) - zoom) * 0.08f
+            val targetPitch = if (isNormalMode) 1.50f else 0.72f
+            val targetZoom = if (focusActive) 1.56f else 1.34f
+            for (step in 0 until 24) {
+                camFocusX += (markerNormalized.first - camFocusX) * 0.22f
+                camFocusY += (markerNormalized.second - camFocusY) * 0.22f
+                camFocusZ += (targetZ - camFocusZ) * 0.20f
+                yaw = lerpAngle(yaw, targetYaw, 0.12f)
+                pitch += (targetPitch - pitch) * 0.08f
+                zoom += (targetZoom - zoom) * 0.08f
+                if (abs(markerNormalized.first - camFocusX) < 0.002f &&
+                    abs(markerNormalized.second - camFocusY) < 0.002f &&
+                    abs(targetPitch - pitch) < 0.005f &&
+                    abs(targetZoom - zoom) < 0.005f
+                ) {
+                    break
+                }
+                delay(16L)
+            }
         }
     }
 
