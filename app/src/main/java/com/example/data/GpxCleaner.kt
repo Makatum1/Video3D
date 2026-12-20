@@ -18,6 +18,9 @@ object GpxCleaner {
     private const val MAX_SPIKE_DISTANCE_WITHOUT_TIME_METERS = 400.0
     private const val MAX_VERTICAL_SPEED_MPS = 45.0
     private const val MAX_ELE_JUMP_WITHOUT_TIME_METERS = 90.0
+    private const val ELE_MEDIAN_WINDOW_SIZE = 9
+    private const val RESET_CONSECUTIVE_POINTS = 5
+    private const val INITIAL_LOOKAHEAD_POINTS = 20
     const val PAUSE_SPEED_THRESHOLD_KMH = 0.6
     const val PAUSE_GAP_THRESHOLD_MILLIS = 120_000L
 
@@ -80,65 +83,144 @@ object GpxCleaner {
             }
         }
 
-        // 3. Eliminar saltos de GPS imposibles (velocidad anómala o rebote A -> B -> C).
+        // 3. Eliminar saltos de GPS imposibles con detección de outliers iniciales y reinicio tras K=5 puntos coherentes.
         val dejumped = mutableListOf<GpxPoint>()
-        for (i in deduped.indices) {
-            val cur = deduped[i]
-            if (dejumped.isEmpty()) {
-                dejumped.add(cur)
-                continue
-            }
-            val prev = dejumped.last()
-            val distFromPrev = haversineMeters(prev.latitude, prev.longitude, cur.latitude, cur.longitude)
-            val dtPrev = timeDeltaMillis(prev, cur)
-
-            var isJump = false
-            if (dtPrev != null && dtPrev > 0L) {
-                val speedKmh = (distFromPrev / (dtPrev / 1000.0)) * 3.6
-                if (speedKmh > MAX_REASONABLE_SPEED_KMH && distFromPrev > 30.0) {
-                    isJump = true
-                }
-            } else if (distFromPrev > MAX_SPIKE_DISTANCE_WITHOUT_TIME_METERS && i + 1 < deduped.size) {
-                val next = deduped[i + 1]
-                val distPrevToNext = haversineMeters(prev.latitude, prev.longitude, next.latitude, next.longitude)
-                if (distPrevToNext < distFromPrev * 0.45) {
-                    isJump = true
-                }
-            }
-
-            if (isJump) {
+        var startIdx = 0
+        while (startIdx < deduped.size) {
+            val candidate = deduped[startIdx]
+            if (isLeadingGpsOutlier(deduped, startIdx)) {
                 gpsJumpsRemoved++
+                startIdx++
             } else {
-                dejumped.add(cur)
+                dejumped.add(candidate)
+                startIdx++
+                break
             }
         }
 
-        // 4. Recortar picos bruscos de altitud y suavizar ruido con media móvil ponderada.
-        val eleSanitized = dejumped.toMutableList()
-        var lastValidEle: Double? = null
-        var lastValidElePoint: GpxPoint? = null
-        for (i in eleSanitized.indices) {
-            val pt = eleSanitized[i]
-            val ele = pt.elevationMeters ?: continue
-            val prevEle = lastValidEle
-            val prevPt = lastValidElePoint
-            if (prevEle != null && prevPt != null) {
-                val dt = timeDeltaMillis(prevPt, pt)
-                val diff = abs(ele - prevEle)
-                val isSpike = if (dt != null && dt > 0L) {
-                    (diff / (dt / 1000.0)) > MAX_VERTICAL_SPEED_MPS && diff > 25.0
+        val pendingGpsJumps = mutableListOf<GpxPoint>()
+        for (i in startIdx until deduped.size) {
+            val cur = deduped[i]
+            val prev = dejumped.last()
+            val next = if (i + 1 < deduped.size) deduped[i + 1] else null
+            val isJump = isGpsJump(prev, cur, next)
+
+            if (isJump) {
+                if (pendingGpsJumps.isEmpty()) {
+                    pendingGpsJumps.add(cur)
                 } else {
-                    diff > MAX_ELE_JUMP_WITHOUT_TIME_METERS
+                    val lastPending = pendingGpsJumps.last()
+                    if (!isGpsJump(lastPending, cur, next)) {
+                        pendingGpsJumps.add(cur)
+                        if (pendingGpsJumps.size >= RESET_CONSECUTIVE_POINTS) {
+                            // K puntos consecutivos coherentes entre sí: aceptar el nuevo tramo como real.
+                            dejumped.addAll(pendingGpsJumps)
+                            pendingGpsJumps.clear()
+                        }
+                    } else {
+                        gpsJumpsRemoved += pendingGpsJumps.size
+                        pendingGpsJumps.clear()
+                        pendingGpsJumps.add(cur)
+                    }
                 }
-                if (isSpike) {
-                    eleSanitized[i] = pt.copy(elevationMeters = prevEle)
+            } else {
+                if (pendingGpsJumps.isNotEmpty()) {
+                    gpsJumpsRemoved += pendingGpsJumps.size
+                    pendingGpsJumps.clear()
+                }
+                dejumped.add(cur)
+            }
+        }
+        if (pendingGpsJumps.isNotEmpty()) {
+            gpsJumpsRemoved += pendingGpsJumps.size
+            pendingGpsJumps.clear()
+        }
+
+        // 4. Recortar picos bruscos de altitud usando mediana móvil robusta, ignorando outliers iniciales
+        //    y reiniciando el nivel tras K=5 puntos consecutivos coherentes entre sí.
+        val eleSanitized = dejumped.toMutableList()
+        val eleIndices = eleSanitized.indices.filter { eleSanitized[it].elevationMeters != null }
+        val acceptedEleWindow = ArrayDeque<Double>()
+        var lastAcceptedElePoint: GpxPoint? = null
+        val pendingEle = mutableListOf<Pair<Int, GpxPoint>>()
+
+        for (pos in eleIndices.indices) {
+            val idx = eleIndices[pos]
+            val pt = eleSanitized[idx]
+            val ele = pt.elevationMeters ?: continue
+
+            if (acceptedEleWindow.isEmpty()) {
+                val lookaheadEnd = minOf(eleIndices.size, pos + 1 + INITIAL_LOOKAHEAD_POINTS)
+                val lookaheadValues = (pos + 1 until lookaheadEnd).mapNotNull { eleSanitized[eleIndices[it]].elevationMeters }
+                val nextPt = if (pos + 1 < eleIndices.size) eleSanitized[eleIndices[pos + 1]] else null
+                if (isLeadingElevationOutlier(pt, ele, nextPt, lookaheadValues)) {
+                    val refMedian = median(lookaheadValues)
+                    eleSanitized[idx] = pt.copy(elevationMeters = refMedian)
                     elevationSpikesClamped++
-                    lastValidElePoint = eleSanitized[i]
+                    // No añadimos el outlier inicial a la referencia ni actualizamos lastAcceptedElePoint.
                     continue
                 }
+                acceptedEleWindow.addLast(ele)
+                lastAcceptedElePoint = pt
+                continue
             }
-            lastValidEle = ele
-            lastValidElePoint = pt
+
+            val refEle = median(acceptedEleWindow.toList())
+            val isSpike = isElevationSpike(refEle, lastAcceptedElePoint, pt, ele)
+
+            if (isSpike) {
+                if (pendingEle.isEmpty()) {
+                    pendingEle.add(idx to pt)
+                } else {
+                    val (_, lastPendingPt) = pendingEle.last()
+                    val lastPendingEle = lastPendingPt.elevationMeters ?: ele
+                    val coherentWithPending = !isElevationSpike(lastPendingEle, lastPendingPt, pt, ele)
+                    if (coherentWithPending) {
+                        pendingEle.add(idx to pt)
+                        if (pendingEle.size >= RESET_CONSECUTIVE_POINTS) {
+                            // K puntos consecutivos coherentes en un nivel nuevo: aceptar como cambio real.
+                            acceptedEleWindow.clear()
+                            pendingEle.forEach { (_, acceptedPt) ->
+                                acceptedPt.elevationMeters?.let { acceptedEleWindow.addLast(it) }
+                                while (acceptedEleWindow.size > ELE_MEDIAN_WINDOW_SIZE) {
+                                    acceptedEleWindow.removeFirst()
+                                }
+                            }
+                            lastAcceptedElePoint = pendingEle.last().second
+                            pendingEle.clear()
+                        }
+                    } else {
+                        // El nuevo salto no es coherente con los anteriores: recortar los previos y reempezar buffer.
+                        for ((pIdx, pPt) in pendingEle) {
+                            eleSanitized[pIdx] = pPt.copy(elevationMeters = refEle)
+                            elevationSpikesClamped++
+                        }
+                        pendingEle.clear()
+                        pendingEle.add(idx to pt)
+                    }
+                }
+            } else {
+                if (pendingEle.isNotEmpty()) {
+                    for ((pIdx, pPt) in pendingEle) {
+                        eleSanitized[pIdx] = pPt.copy(elevationMeters = refEle)
+                        elevationSpikesClamped++
+                    }
+                    pendingEle.clear()
+                }
+                acceptedEleWindow.addLast(ele)
+                while (acceptedEleWindow.size > ELE_MEDIAN_WINDOW_SIZE) {
+                    acceptedEleWindow.removeFirst()
+                }
+                lastAcceptedElePoint = pt
+            }
+        }
+        if (pendingEle.isNotEmpty()) {
+            val refEle = median(acceptedEleWindow.toList())
+            for ((pIdx, pPt) in pendingEle) {
+                eleSanitized[pIdx] = pPt.copy(elevationMeters = refEle)
+                elevationSpikesClamped++
+            }
+            pendingEle.clear()
         }
 
         val smoothed = smoothElevation(eleSanitized)
@@ -172,18 +254,155 @@ object GpxCleaner {
     }
 
     /**
-     * Reduce la densidad únicamente para el renderizado WebGL, manteniendo inicio, fin y picos relevantes.
+     * Reduce la densidad únicamente para el renderizado WebGL usando Ramer–Douglas–Peucker,
+     * conservando inicio, fin y los extremos de altitud (mínimo y máximo).
      */
-    fun simplifyForMap(points: List<GpxPoint>, maxPoints: Int): List<GpxPoint> {
-        if (points.size <= maxPoints || maxPoints < 2) return points
-        val result = ArrayList<GpxPoint>(maxPoints)
-        val step = (points.size - 1).toDouble() / (maxPoints - 1).toDouble()
-        for (i in 0 until maxPoints - 1) {
-            val index = (i * step).toInt().coerceIn(0, points.lastIndex)
-            result.add(points[index])
+    fun simplifyForMap(rawPoints: List<GpxPoint>, maxPoints: Int): List<GpxPoint> {
+        if (rawPoints.size <= maxPoints || maxPoints < 2) return rawPoints
+        if (maxPoints == 2) return listOf(rawPoints.first(), rawPoints.last())
+
+        // Pre-muestreo seguro O(n) para GPX gigantes (>35.000 pts) sin bloquear el dispositivo.
+        val rdpInputLimit = 35_000
+        val points = if (rawPoints.size > rdpInputLimit) {
+            val step = rawPoints.size.toDouble() / rdpInputLimit.toDouble()
+            val mandatoryIdx = sortedSetOf(0, rawPoints.lastIndex)
+            var minEleIdx = 0
+            var maxEleIdx = 0
+            var minEle = Double.POSITIVE_INFINITY
+            var maxEle = Double.NEGATIVE_INFINITY
+            for (i in rawPoints.indices) {
+                val ele = rawPoints[i].elevationMeters ?: continue
+                if (ele < minEle) { minEle = ele; minEleIdx = i }
+                if (ele > maxEle) { maxEle = ele; maxEleIdx = i }
+            }
+            mandatoryIdx.add(minEleIdx)
+            mandatoryIdx.add(maxEleIdx)
+            var cursor = 0.0
+            while (cursor < rawPoints.lastIndex) {
+                mandatoryIdx.add(cursor.toInt())
+                cursor += step
+            }
+            mandatoryIdx.map { rawPoints[it] }
+        } else {
+            rawPoints
         }
-        result.add(points.last())
+
+        val n = points.size
+        val mandatory = sortedSetOf(0, n - 1)
+        var minEleIdx = -1
+        var maxEleIdx = -1
+        var minEle = Double.POSITIVE_INFINITY
+        var maxEle = Double.NEGATIVE_INFINITY
+        for (i in 0 until n) {
+            val ele = points[i].elevationMeters ?: continue
+            if (ele < minEle) {
+                minEle = ele
+                minEleIdx = i
+            }
+            if (ele > maxEle) {
+                maxEle = ele
+                maxEleIdx = i
+            }
+        }
+        if (maxEleIdx in 1 until n - 1 && mandatory.size < maxPoints) {
+            mandatory.add(maxEleIdx)
+        }
+        if (minEleIdx in 1 until n - 1 && mandatory.size < maxPoints) {
+            mandatory.add(minEleIdx)
+        }
+        if (maxPoints <= mandatory.size) {
+            return mandatory.take(maxPoints).map { points[it] }
+        }
+
+        // Proyección equirectangular local en metros para medir distancia perpendicular real.
+        val refLat = points.sumOf { it.latitude } / n
+        val refLon = points.first().longitude
+        val cosLat = cos(Math.toRadians(refLat))
+        val xs = DoubleArray(n) { i -> Math.toRadians(points[i].longitude - refLon) * EARTH_RADIUS_METERS * cosLat }
+        val ys = DoubleArray(n) { i -> Math.toRadians(points[i].latitude - refLat) * EARTH_RADIUS_METERS }
+
+        val mandatoryList = mandatory.toList()
+        var maxPerpDist = 0.0
+        for (s in 0 until mandatoryList.lastIndex) {
+            val a = mandatoryList[s]
+            val b = mandatoryList[s + 1]
+            for (i in a + 1 until b) {
+                val d = perpendicularDistanceMeters(xs[i], ys[i], xs[a], ys[a], xs[b], ys[b])
+                if (d > maxPerpDist) maxPerpDist = d
+            }
+        }
+
+        fun runRdp(epsilon: Double): BooleanArray {
+            val keep = BooleanArray(n)
+            for (idx in mandatoryList) keep[idx] = true
+            val stack = ArrayDeque<Pair<Int, Int>>()
+            for (s in 0 until mandatoryList.lastIndex) {
+                val a = mandatoryList[s]
+                val b = mandatoryList[s + 1]
+                if (b - a > 1) stack.addLast(a to b)
+            }
+            while (stack.isNotEmpty()) {
+                val (start, end) = stack.removeLast()
+                var maxDist = -1.0
+                var maxIdx = -1
+                for (i in start + 1 until end) {
+                    val d = perpendicularDistanceMeters(xs[i], ys[i], xs[start], ys[start], xs[end], ys[end])
+                    if (d > maxDist) {
+                        maxDist = d
+                        maxIdx = i
+                    }
+                }
+                if (maxIdx > start && maxDist > epsilon) {
+                    keep[maxIdx] = true
+                    if (maxIdx - start > 1) stack.addLast(start to maxIdx)
+                    if (end - maxIdx > 1) stack.addLast(maxIdx to end)
+                }
+            }
+            return keep
+        }
+
+        var bestKeep = runRdp(1e-6)
+        if (bestKeep.count { it } > maxPoints) {
+            var low = 0.0
+            var high = max(1.0, maxPerpDist)
+            bestKeep = runRdp(high)
+            repeat(24) {
+                val mid = (low + high) / 2.0
+                val candidate = runRdp(mid)
+                if (candidate.count { it } <= maxPoints) {
+                    bestKeep = candidate
+                    high = mid
+                } else {
+                    low = mid
+                }
+            }
+        }
+
+        val result = ArrayList<GpxPoint>(minOf(maxPoints, n))
+        for (i in 0 until n) {
+            if (bestKeep[i]) result.add(points[i])
+        }
         return result
+    }
+
+    private fun perpendicularDistanceMeters(
+        px: Double,
+        py: Double,
+        ax: Double,
+        ay: Double,
+        bx: Double,
+        by: Double,
+    ): Double {
+        val dx = bx - ax
+        val dy = by - ay
+        val lenSq = dx * dx + dy * dy
+        if (lenSq <= 1e-12) {
+            return sqrt((px - ax) * (px - ax) + (py - ay) * (py - ay))
+        }
+        val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0.0, 1.0)
+        val projX = ax + t * dx
+        val projY = ay + t * dy
+        return sqrt((px - projX) * (px - projX) + (py - projY) * (py - projY))
     }
 
     private fun smoothElevation(points: List<GpxPoint>): List<GpxPoint> {
@@ -205,6 +424,97 @@ object GpxCleaner {
                 }
             }
             if (totalWeight > 0.0) pt.copy(elevationMeters = weightedSum / totalWeight) else pt
+        }
+    }
+
+    private fun isGpsJump(prev: GpxPoint, cur: GpxPoint, next: GpxPoint?): Boolean {
+        val distFromPrev = haversineMeters(prev.latitude, prev.longitude, cur.latitude, cur.longitude)
+        val dtPrev = timeDeltaMillis(prev, cur)
+        if (dtPrev != null && dtPrev > 0L) {
+            val speedKmh = (distFromPrev / (dtPrev / 1000.0)) * 3.6
+            return speedKmh > MAX_REASONABLE_SPEED_KMH && distFromPrev > 30.0
+        }
+        if (distFromPrev > MAX_SPIKE_DISTANCE_WITHOUT_TIME_METERS && next != null) {
+            val distPrevToNext = haversineMeters(prev.latitude, prev.longitude, next.latitude, next.longitude)
+            return distPrevToNext < distFromPrev * 0.45
+        }
+        return false
+    }
+
+    private fun isLeadingGpsOutlier(points: List<GpxPoint>, idx: Int): Boolean {
+        val remaining = points.size - idx
+        if (remaining < 3) return false
+        val candidate = points[idx]
+        val next = points[idx + 1]
+        val end = minOf(points.size, idx + 1 + INITIAL_LOOKAHEAD_POINTS)
+        val lookahead = points.subList(idx + 1, end)
+        val refLat = median(lookahead.map { it.latitude })
+        val refLon = median(lookahead.map { it.longitude })
+        val distToRef = haversineMeters(candidate.latitude, candidate.longitude, refLat, refLon)
+        val spread = median(lookahead.map { haversineMeters(it.latitude, it.longitude, refLat, refLon) })
+        val farFromCluster = distToRef > max(MAX_SPIKE_DISTANCE_WITHOUT_TIME_METERS, spread * 3.0)
+        if (!farFromCluster) return false
+
+        val distToNext = haversineMeters(candidate.latitude, candidate.longitude, next.latitude, next.longitude)
+        val dtToNext = timeDeltaMillis(candidate, next)
+        if (dtToNext != null && dtToNext > 0L) {
+            val speedKmh = (distToNext / (dtToNext / 1000.0)) * 3.6
+            return speedKmh > MAX_REASONABLE_SPEED_KMH && distToNext > 30.0
+        }
+
+        // Sin marcas de hora: comparar contra el paso típico del tramo siguiente para no descartar waypoints espaciados.
+        val steps = (0 until lookahead.lastIndex).map { j ->
+            haversineMeters(lookahead[j].latitude, lookahead[j].longitude, lookahead[j + 1].latitude, lookahead[j + 1].longitude)
+        }
+        val medianStep = median(steps)
+        return distToNext > max(MAX_SPIKE_DISTANCE_WITHOUT_TIME_METERS, medianStep * 4.0)
+    }
+
+    private fun isElevationSpike(refEle: Double, refPt: GpxPoint?, curPt: GpxPoint, curEle: Double): Boolean {
+        val dt = if (refPt != null) timeDeltaMillis(refPt, curPt) else null
+        val diff = abs(curEle - refEle)
+        return if (dt != null && dt > 0L) {
+            (diff / (dt / 1000.0)) > MAX_VERTICAL_SPEED_MPS && diff > 25.0
+        } else {
+            diff > MAX_ELE_JUMP_WITHOUT_TIME_METERS
+        }
+    }
+
+    private fun isLeadingElevationOutlier(
+        candidate: GpxPoint,
+        candidateEle: Double,
+        nextPt: GpxPoint?,
+        lookaheadValues: List<Double>,
+    ): Boolean {
+        if (lookaheadValues.size < 2) return false
+        val lookaheadMedian = median(lookaheadValues)
+        val diffFromMedian = abs(candidateEle - lookaheadMedian)
+        if (diffFromMedian <= MAX_ELE_JUMP_WITHOUT_TIME_METERS) return false
+
+        val mad = median(lookaheadValues.map { abs(it - lookaheadMedian) })
+        val nextEle = nextPt?.elevationMeters
+        val badStepToNext = if (nextPt != null && nextEle != null) {
+            val dt = timeDeltaMillis(candidate, nextPt)
+            val diffNext = abs(candidateEle - nextEle)
+            if (dt != null && dt > 0L) {
+                (diffNext / (dt / 1000.0)) > MAX_VERTICAL_SPEED_MPS && diffNext > 25.0
+            } else {
+                diffNext > MAX_ELE_JUMP_WITHOUT_TIME_METERS
+            }
+        } else {
+            false
+        }
+        return badStepToNext || diffFromMedian > max(MAX_ELE_JUMP_WITHOUT_TIME_METERS * 1.5, mad * 5.0)
+    }
+
+    private fun median(values: List<Double>): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 0) {
+            (sorted[mid - 1] + sorted[mid]) / 2.0
+        } else {
+            sorted[mid]
         }
     }
 

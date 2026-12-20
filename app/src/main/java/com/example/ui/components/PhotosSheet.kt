@@ -84,10 +84,21 @@ import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.SlateMuted
 import com.example.ui.theme.SolarOrange
 import com.example.ui.theme.VioletAccent
+import android.graphics.BitmapFactory
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import com.example.R
+import com.example.data.MapStylePreset
+import com.example.data.SamplePuigCampana
 import java.io.File
 import kotlin.math.cos
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.tan
 
 /**
  * Panel completo de gestión de fotos sobre el recorrido (Relive 3D):
@@ -103,6 +114,7 @@ fun PhotosSheet(
     currentProgress: Float,
     focusCameraOnPhotos: Boolean,
     isImporting: Boolean,
+    mapStyle: MapStylePreset = MapStylePreset.SATELLITE,
     onToggleFocusCamera: (Boolean) -> Unit,
     onAddPhotos: () -> Unit,
     onSelectPhotoForEdit: (String?) -> Unit,
@@ -157,9 +169,10 @@ fun PhotosSheet(
                     route = route,
                     timeline = timeline,
                     fallbackProgress = currentProgress,
+                    mapStyle = mapStyle,
+                    pendingCount = pendingCount,
                     onSave = { newProgress ->
                         onSaveManualPlacement(selectedPhoto.id, newProgress)
-                        onSelectPhotoForEdit(null)
                     },
                     onPreview = { p ->
                         onSaveManualPlacement(selectedPhoto.id, p)
@@ -291,13 +304,16 @@ private fun PhotoRowCard(
         else -> photo.source.label
     }
 
+    val needsAttention = !photo.isPlaced || (photo.isOutsideRoute && !photo.manualOverride)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(NavyElevated.copy(alpha = 0.82f))
+            .clickable(onClick = onEditManual)
             .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
@@ -320,13 +336,31 @@ private fun PhotoRowCard(
                 ) {
                     Text(statusText, style = MaterialTheme.typography.labelMedium, color = badgeColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                photo.routeProgress?.let { p ->
-                    val kmText = RouteStatsCalculator.formatDistance(p * totalDistanceMeters)
-                    Text("Punto: $kmText (${(p * 100f).toInt()}%)", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                if (photo.routeProgress != null) {
+                    val kmText = RouteStatsCalculator.formatDistance(photo.routeProgress * totalDistanceMeters)
+                    Text("Punto: $kmText (${(photo.routeProgress * 100f).toInt()}%)", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                } else {
+                    Text("Toca para elegir en la ruta dónde va esta foto.", style = MaterialTheme.typography.labelSmall, color = AmberWarn)
                 }
             }
-            IconButton(onClick = onEditManual, modifier = Modifier.testTag("edit_photo_${photo.id}")) {
-                Icon(Icons.Rounded.EditLocationAlt, contentDescription = "Ubicar manualmente", tint = CyanAccent, modifier = Modifier.size(21.dp))
+            if (needsAttention) {
+                Surface(
+                    color = AmberWarn.copy(alpha = 0.2f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(onClick = onEditManual)
+                        .testTag("place_photo_${photo.id}"),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                        Text("Ubicar", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = AmberWarn)
+                    }
+                }
+            } else {
+                IconButton(onClick = onEditManual, modifier = Modifier.testTag("edit_photo_${photo.id}")) {
+                    Icon(Icons.Rounded.EditLocationAlt, contentDescription = "Cambiar ubicación", tint = CyanAccent, modifier = Modifier.size(21.dp))
+                }
             }
             IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_photo_${photo.id}")) {
                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Eliminar foto", tint = RoseError, modifier = Modifier.size(20.dp))
@@ -348,6 +382,8 @@ private fun ManualPhotoPlacementEditor(
     route: ImportedRoute,
     timeline: FlyoverTimeline,
     fallbackProgress: Float,
+    mapStyle: MapStylePreset,
+    pendingCount: Int,
     onSave: (Float) -> Unit,
     onPreview: (Float) -> Unit,
     onCancel: () -> Unit,
@@ -394,6 +430,32 @@ private fun ManualPhotoPlacementEditor(
             }
         }
 
+        if (!photo.isPlaced || (photo.isOutsideRoute && !photo.manualOverride)) {
+            Surface(
+                color = AmberWarn.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AmberWarn, modifier = Modifier.size(16.dp))
+                    Text(
+                        if (!photo.isPlaced) {
+                            "No se encontró el punto exacto. Selecciona en el mapa o con Km/Tiempo/Punto dónde va."
+                        } else {
+                            "Foto detectada fuera del recorrido. Ajusta el pin al lugar exacto si hace falta."
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = IceWhite,
+                    )
+                }
+            }
+        }
+
         // Selector de método de posicionamiento
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             PlacementMode.entries.forEach { m ->
@@ -429,10 +491,11 @@ private fun ManualPhotoPlacementEditor(
                 RoutePinDragCanvas(
                     route = route,
                     timeline = timeline,
+                    mapStyle = mapStyle,
                     pinProgress = draftProgress,
                     onPinProgressChanged = { draftProgress = it },
                 )
-                Text("Toca o arrastra sobre el trazado para mover el pin al punto más cercano.", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
+                Text("Toca o arrastra sobre el trazado para colocar el pin en el punto exacto.", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
             }
 
             PlacementMode.KM -> {
@@ -505,19 +568,65 @@ private fun ManualPhotoPlacementEditor(
             ) {
                 Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Guardar")
+                Text(if (!photo.isPlaced && pendingCount > 1) "Siguiente" else "Guardar")
             }
         }
     }
+}
+
+private fun latToMercY(latDeg: Double): Double {
+    val rad = Math.toRadians(latDeg.coerceIn(-85.0511, 85.0511))
+    return ln(tan(Math.PI / 4.0 + rad / 2.0))
 }
 
 @Composable
 private fun RoutePinDragCanvas(
     route: ImportedRoute,
     timeline: FlyoverTimeline,
+    mapStyle: MapStylePreset,
     pinProgress: Float,
     onPinProgressChanged: (Float) -> Unit,
 ) {
+    val context = LocalContext.current
+    val isPuigRoute = remember(route.minLat, route.maxLat, route.minLon, route.maxLon) {
+        SamplePuigCampana.containsRoute(route)
+    }
+
+    val mapBitmap = remember(isPuigRoute, mapStyle) {
+        if (!isPuigRoute) return@remember null
+        val resId = when (mapStyle) {
+            MapStylePreset.NORMAL -> R.drawable.map_puig_campana_normal
+            MapStylePreset.SATELLITE -> R.drawable.map_puig_campana_satelite
+            MapStylePreset.OUTDOORS, MapStylePreset.DARK -> R.drawable.map_puig_campana_relieve
+        }
+        runCatching {
+            val opts = BitmapFactory.Options().apply {
+                inScaled = false
+                inSampleSize = 2
+            }
+            BitmapFactory.decodeResource(context.resources, resId, opts)
+        }.getOrNull()
+    }
+    DisposableEffect(mapBitmap) {
+        onDispose {
+            runCatching { mapBitmap?.recycle() }
+        }
+    }
+    val mapImageBitmap = remember(mapBitmap) { mapBitmap?.asImageBitmap() }
+
+    val puigCoords = remember(route, isPuigRoute) {
+        if (!isPuigRoute) return@remember emptyList<Pair<Float, Float>>()
+        val mercTop = latToMercY(SamplePuigCampana.MAP_MAX_LAT)
+        val mercBottom = latToMercY(SamplePuigCampana.MAP_MIN_LAT)
+        val lonSpan = (SamplePuigCampana.MAP_MAX_LON - SamplePuigCampana.MAP_MIN_LON).coerceAtLeast(1e-6)
+        val mercSpan = (mercTop - mercBottom).coerceAtLeast(1e-6)
+        route.mapPoints.map { pt ->
+            val u = ((pt.longitude - SamplePuigCampana.MAP_MIN_LON) / lonSpan).toFloat().coerceIn(0f, 1f)
+            val v = ((mercTop - latToMercY(pt.latitude)) / mercSpan).toFloat().coerceIn(0f, 1f)
+            u to v
+        }
+    }
+
     val normPts = remember(route) {
         val midLat = (route.minLat + route.maxLat) / 2.0
         val midLon = (route.minLon + route.maxLon) / 2.0
@@ -533,63 +642,87 @@ private fun RoutePinDragCanvas(
         }
     }
 
-    fun snapOffsetToProgress(offset: Offset, width: Float, height: Float): Float {
+    val useGeoMap = mapImageBitmap != null && puigCoords.size >= 2
+
+    fun projectPoint(idx: Int, width: Float, height: Float): Offset {
+        if (useGeoMap) {
+            val (u, v) = puigCoords[idx]
+            return Offset(u * width, v * height)
+        }
         val scale = minOf(width, height) * 0.78f
-        val cx = width * 0.5f; val cy = height * 0.5f
+        val (nx, ny) = normPts[idx]
+        return Offset(width * 0.5f + nx * scale, height * 0.5f + ny * scale)
+    }
+
+    fun snapOffsetToProgress(offset: Offset, width: Float, height: Float): Float {
+        val count = if (useGeoMap) puigCoords.size else normPts.size
         var bestIdx = 0; var bestDistSq = Float.MAX_VALUE
-        normPts.forEachIndexed { idx, (nx, ny) ->
-            val sx = cx + nx * scale
-            val sy = cy + ny * scale
-            val dx = offset.x - sx
-            val dy = offset.y - sy
+        for (idx in 0 until count) {
+            val p = projectPoint(idx, width, height)
+            val dx = offset.x - p.x
+            val dy = offset.y - p.y
             val d2 = dx * dx + dy * dy
             if (d2 < bestDistSq) { bestDistSq = d2; bestIdx = idx }
         }
-        return (timeline.cumulativeDistancesMeters[bestIdx] / timeline.totalDistanceMeters).toFloat().coerceIn(0f, 1f)
+        val maxIdx = (timeline.cumulativeDistancesMeters.size - 1).coerceAtLeast(0)
+        val safeIdx = bestIdx.coerceIn(0, maxIdx)
+        val total = timeline.totalDistanceMeters.coerceAtLeast(1e-6)
+        return (timeline.cumulativeDistancesMeters[safeIdx] / total).toFloat().coerceIn(0f, 1f)
     }
 
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(170.dp)
+            .height(190.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(DeepNavy)
             .testTag("manual_pin_drag_canvas")
-            .pointerInput(normPts) {
+            .pointerInput(normPts, useGeoMap) {
                 detectTapGestures { offset ->
                     onPinProgressChanged(snapOffsetToProgress(offset, size.width.toFloat(), size.height.toFloat()))
                 }
             }
-            .pointerInput(normPts) {
+            .pointerInput(normPts, useGeoMap) {
                 detectDragGestures { change, _ ->
                     change.consume()
                     onPinProgressChanged(snapOffsetToProgress(change.position, size.width.toFloat(), size.height.toFloat()))
                 }
             },
     ) {
-        if (normPts.size < 2) return@Canvas
-        val scale = minOf(size.width, size.height) * 0.78f
-        val cx = size.width * 0.5f; val cy = size.height * 0.5f
+        val w = size.width
+        val h = size.height
+        val count = if (useGeoMap) puigCoords.size else normPts.size
+        if (count < 2) return@Canvas
+
+        if (useGeoMap && mapImageBitmap != null) {
+            drawImage(
+                image = mapImageBitmap,
+                srcOffset = IntOffset.Zero,
+                srcSize = IntSize(mapImageBitmap.width, mapImageBitmap.height),
+                dstOffset = IntOffset.Zero,
+                dstSize = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)),
+            )
+            drawRect(Color.Black.copy(alpha = 0.16f))
+        }
 
         val path = Path()
-        normPts.forEachIndexed { idx, (nx, ny) ->
-            val x = cx + nx * scale; val y = cy + ny * scale
-            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        for (idx in 0 until count) {
+            val p = projectPoint(idx, w, h)
+            if (idx == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
-        drawPath(path, color = SlateMuted.copy(alpha = 0.55f), style = Stroke(8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path, color = Color.Black.copy(alpha = 0.45f), style = Stroke(9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path, color = IceWhite.copy(alpha = 0.65f), style = Stroke(5.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
 
-        val curIdx = timeline.sampleAt(pinProgress).pointIndex.coerceIn(0, normPts.lastIndex)
+        val curIdx = timeline.sampleAt(pinProgress).pointIndex.coerceIn(0, count - 1)
         val donePath = Path()
         for (i in 0..curIdx) {
-            val (nx, ny) = normPts[i]
-            val x = cx + nx * scale; val y = cy + ny * scale
-            if (i == 0) donePath.moveTo(x, y) else donePath.lineTo(x, y)
+            val p = projectPoint(i, w, h)
+            if (i == 0) donePath.moveTo(p.x, p.y) else donePath.lineTo(p.x, p.y)
         }
-        drawPath(donePath, color = CyanAccent, style = Stroke(8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(donePath, color = CyanAccent, style = Stroke(6.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
 
-        val (px, py) = normPts[curIdx]
-        val pinPos = Offset(cx + px * scale, cy + py * scale)
-        drawCircle(CyanAccent.copy(alpha = 0.3f), radius = 26f, center = pinPos)
+        val pinPos = projectPoint(curIdx, w, h)
+        drawCircle(CyanAccent.copy(alpha = 0.35f), radius = 26f, center = pinPos)
         drawCircle(IceWhite, radius = 12f, center = pinPos)
         drawCircle(SolarOrange, radius = 7f, center = pinPos)
     }

@@ -15,8 +15,9 @@
       background: rgba(10, 23, 42, 0.65) !important;
       color: rgba(226, 232, 240, 0.72) !important;
       border-radius: 6px;
+      pointer-events: auto;
     }
-    .mapboxgl-ctrl-attrib a { color: rgba(103, 232, 249, 0.9) !important; }
+    .mapboxgl-ctrl-attrib a { color: rgba(103, 232, 249, 0.9) !important; pointer-events: auto; }
     .mapboxgl-ctrl-bottom-right { bottom: 8px; right: 8px; }
     .mapboxgl-ctrl-bottom-left { bottom: 8px; left: 8px; }
 
@@ -59,16 +60,29 @@
       var pendingRoute = null;
       var pendingPhotos = [];
       var routeCoords = [];
-      var currentQuality = { pixelRatioCap: 1.5, terrainExaggeration: 1.35, enableAtmosphere: true };
+      var currentQuality = { pixelRatioCap: 2.0, terrainExaggeration: 1.35, enableAtmosphere: true };
       var currentColors = { start: "#22D3EE", mid: "#A855F7", end: "#FB923C" };
       var startMarker = null;
       var endMarker = null;
       var photoMarkers = [];
       var flyoverMarker = null;
       var lastBounds = null;
+      var lastRouteId = null;
+      var lastDonePointIndex = -1;
+      var lastFlyover = null;
       var mapboxScriptLoaded = false;
 
-      var camState = { initialized: false, lat: 0, lng: 0, bearing: 0, pitch: 62, zoom: 14.2 };
+      var camState = {
+        initialized: false,
+        lat: 0,
+        lng: 0,
+        bearing: 0,
+        pitch: 62,
+        zoom: 14.2,
+        isPlaying: false,
+        followCamera: true,
+        focusPhoto: false
+      };
 
       function notify(method, arg) {
         if (window.AndroidBridge && typeof window.AndroidBridge[method] === "function") {
@@ -95,8 +109,9 @@
         if (quality) currentQuality = quality;
         if (!map || !styleReady) return;
         try {
+          var isFlatNormal = currentStyleUrl.indexOf("streets-v12") !== -1 && currentStyleUrl.indexOf("satellite") === -1;
           if (map.getSource("mapbox-dem")) {
-            map.setTerrain({ source: "mapbox-dem", exaggeration: currentQuality.terrainExaggeration || 1.35 });
+            map.setTerrain({ source: "mapbox-dem", exaggeration: isFlatNormal ? 0 : (currentQuality.terrainExaggeration || 1.35) });
           }
           if (currentQuality.enableAtmosphere) {
             map.setFog({
@@ -119,17 +134,21 @@
       }
 
       function ensureTerrainAndSky() {
-        if (!map.getSource("mapbox-dem")) {
-          map.addSource("mapbox-dem", {
-            type: "raster-dem", url: "mapbox://mapbox.mapbox-terrain-dem-v1", tileSize: 512, maxzoom: 14
-          });
-        }
-        if (!map.getLayer("sky")) {
-          map.addLayer({
-            id: "sky", type: "sky",
-            paint: { "sky-type": "atmosphere", "sky-atmosphere-sun": [0.0, 45.0], "sky-atmosphere-sun-intensity": 10 }
-          });
-        }
+        try {
+          if (!map.getSource("mapbox-dem")) {
+            map.addSource("mapbox-dem", {
+              type: "raster-dem", url: "mapbox://mapbox.mapbox-terrain-dem-v1", tileSize: 512, maxzoom: 14
+            });
+          }
+        } catch (_) {}
+        try {
+          if (!map.getLayer("sky")) {
+            map.addLayer({
+              id: "sky", type: "sky",
+              paint: { "sky-type": "atmosphere", "sky-atmosphere-sun": [0.0, 45.0], "sky-atmosphere-sun-intensity": 10 }
+            });
+          }
+        } catch (_) {}
         applyQuality(currentQuality);
       }
 
@@ -205,10 +224,11 @@
           });
         }
 
+        var emptyDoneGeoJson = buildGeoJson([routeCoords[0], routeCoords[0]]);
         if (map.getSource("route-done")) {
-          map.getSource("route-done").setData(buildGeoJson([routeCoords[0], routeCoords[0]]));
+          map.getSource("route-done").setData(emptyDoneGeoJson);
         } else {
-          map.addSource("route-done", { type: "geojson", lineMetrics: true, data: buildGeoJson(routeCoords) });
+          map.addSource("route-done", { type: "geojson", lineMetrics: true, data: emptyDoneGeoJson });
           map.addLayer({
             id: "route-done-glow", type: "line", source: "route-done",
             layout: { "line-join": "round", "line-cap": "round" },
@@ -240,11 +260,25 @@
         endEl.style.background = currentColors.end;
         endMarker = new mapboxgl.Marker({ element: endEl }).setLngLat(routeCoords[routeCoords.length - 1]).addTo(map);
 
-        ensureFlyoverMarker(routeCoords[0]);
         renderPhotoMarkers(pendingPhotos);
-        camState.initialized = false;
         lastBounds = [[routePayload.minLon, routePayload.minLat], [routePayload.maxLon, routePayload.maxLat]];
-        fitRoute(true);
+
+        if (lastFlyover && isFinite(lastFlyover.lat) && isFinite(lastFlyover.lng)) {
+          ensureFlyoverMarker([lastFlyover.lng, lastFlyover.lat]);
+          if (lastDonePointIndex >= 0) {
+            applyDoneIndex(lastDonePointIndex, true);
+          }
+          if (camState.followCamera) {
+            updateFollowCamera(lastFlyover.lat, lastFlyover.lng, lastFlyover.bearing);
+          } else {
+            fitRoute(true);
+          }
+        } else {
+          lastDonePointIndex = -1;
+          ensureFlyoverMarker(routeCoords[0]);
+          camState.initialized = false;
+          fitRoute(true);
+        }
       }
 
       function setMapStyle(styleUrl) {
@@ -255,44 +289,66 @@
         map.setStyle(styleUrl);
       }
 
-      function computeCompletedCoords(pointIndex, lng, lat) {
-        if (!routeCoords || routeCoords.length < 2) return [[lng, lat], [lng, lat]];
+      function computeCompletedCoords(pointIndex) {
+        if (!routeCoords || routeCoords.length < 2) return [[0, 0], [0, 0]];
         var maxIdx = Math.max(0, Math.min(pointIndex, routeCoords.length - 1));
         var done = routeCoords.slice(0, maxIdx + 1);
-        var last = done[done.length - 1];
-        if (!last || Math.abs(last[0] - lng) > 1e-7 || Math.abs(last[1] - lat) > 1e-7) done.push([lng, lat]);
-        if (done.length < 2) done.push([lng, lat]);
+        if (done.length < 2) done.push(routeCoords[0]);
         return done;
       }
 
-      function updateFollowCamera(payload) {
-        var targetLng = payload.lng, targetLat = payload.lat;
-        var progress = payload.progress || 0;
-        var baseBearing = payload.bearing || 0;
-        var isPlaying = !!payload.isPlaying;
-        var desiredBearing = normalizeAngle(baseBearing + Math.sin(progress * Math.PI * 3.0) * 18.0);
+      function applyDoneIndex(pointIndex, force) {
+        var idx = Math.max(0, pointIndex | 0);
+        if (!map || !styleReady || !routeCoords || routeCoords.length < 2) {
+          lastDonePointIndex = idx;
+          return;
+        }
+        if (!force && idx === lastDonePointIndex) return;
+        lastDonePointIndex = idx;
+        var src = map.getSource("route-done");
+        if (src) {
+          src.setData(buildGeoJson(computeCompletedCoords(idx)));
+        }
+      }
+
+      function setCameraState(isPlaying, followCamera, focusPhoto) {
+        camState.isPlaying = !!isPlaying;
+        camState.followCamera = !!followCamera;
+        camState.focusPhoto = !!focusPhoto;
+      }
+
+      function updateFollowCamera(targetLat, targetLng, baseBearing) {
+        var isFlatNormal = currentStyleUrl.indexOf("streets-v12") !== -1 && currentStyleUrl.indexOf("satellite") === -1;
+        var desiredBearing = isFlatNormal ? 0.0 : normalizeAngle(baseBearing || 0);
         var terrainElev = 0;
         try {
           var queried = map.queryTerrainElevation([targetLng, targetLat], { exaggerated: true });
           if (typeof queried === "number" && isFinite(queried)) terrainElev = queried;
-          else if (typeof payload.elevationMeters === "number" && isFinite(payload.elevationMeters)) {
-            terrainElev = payload.elevationMeters * (currentQuality.terrainExaggeration || 1.35);
-          }
         } catch (_) {}
 
-        var elevationBoost = Math.max(0, Math.min(1.4, terrainElev / 2400.0));
-        var focusZoomBoost = payload.focusPhoto ? 0.85 : 0.0;
-        var desiredZoom = 14.35 - elevationBoost + focusZoomBoost;
-        var desiredPitch = (payload.focusPhoto ? 66.0 : 63.0) - Math.sin(progress * Math.PI * 2.0) * 4.0;
-        var alphaPos = isPlaying ? 0.14 : 0.42;
-        var alphaAngle = isPlaying ? 0.08 : 0.35;
+        var elevationBoost = Math.max(0, Math.min(1.2, terrainElev / 2600.0));
+        var focusZoomBoost = camState.focusPhoto ? 0.75 : 0.0;
+        var desiredZoom = 14.70 - elevationBoost + focusZoomBoost;
+        var desiredPitch = isFlatNormal ? 0.0 : (camState.focusPhoto ? 60.0 : 56.0);
+        var alphaPos = camState.isPlaying ? 0.62 : 0.75;
+        var alphaAngle = camState.isPlaying ? 0.14 : 0.35;
 
         if (!camState.initialized) {
-          camState = { initialized: true, lat: targetLat, lng: targetLng, bearing: desiredBearing, pitch: desiredPitch, zoom: desiredZoom };
+          camState.initialized = true;
+          camState.lat = targetLat;
+          camState.lng = targetLng;
+          camState.bearing = desiredBearing;
+          camState.pitch = desiredPitch;
+          camState.zoom = desiredZoom;
         } else {
           camState.lat = lerp(camState.lat, targetLat, alphaPos);
           camState.lng = lerp(camState.lng, targetLng, alphaPos);
-          camState.bearing = lerpAngle(camState.bearing, desiredBearing, alphaAngle);
+          var nextBearing = lerpAngle(camState.bearing, desiredBearing, alphaAngle);
+          var diffB = ((nextBearing - camState.bearing + 540) % 360) - 180;
+          var maxStep = camState.isPlaying ? 4.5 : 18.0;
+          if (diffB > maxStep) diffB = maxStep;
+          if (diffB < -maxStep) diffB = -maxStep;
+          camState.bearing = normalizeAngle(camState.bearing + diffB);
           camState.pitch = lerp(camState.pitch, desiredPitch, alphaAngle);
           camState.zoom = lerp(camState.zoom, desiredZoom, alphaAngle);
         }
@@ -301,19 +357,17 @@
           map.jumpTo({
             center: [camState.lng, camState.lat], zoom: camState.zoom,
             bearing: camState.bearing, pitch: camState.pitch,
-            padding: { top: 64, bottom: 255, left: 20, right: 20 }
+            padding: { top: 84, bottom: 305, left: 20, right: 20 }
           });
         } catch (_) {}
       }
 
-      function updateFlyover(payload) {
-        if (!map || !styleReady || !payload) return;
-        if (!isFinite(payload.lng) || !isFinite(payload.lat)) return;
-        ensureFlyoverMarker([payload.lng, payload.lat]);
-        if (map.getSource("route-done")) {
-          map.getSource("route-done").setData(buildGeoJson(computeCompletedCoords(payload.pointIndex || 0, payload.lng, payload.lat)));
-        }
-        if (payload.followCamera) updateFollowCamera(payload);
+      function moveMarker(lat, lng, bearing) {
+        if (!isFinite(lat) || !isFinite(lng)) return;
+        lastFlyover = { lat: lat, lng: lng, bearing: isFinite(bearing) ? bearing : 0 };
+        if (!map || !styleReady) return;
+        ensureFlyoverMarker([lng, lat]);
+        if (camState.followCamera) updateFollowCamera(lat, lng, lastFlyover.bearing);
       }
 
       function fitRoute(instant) {
@@ -331,8 +385,18 @@
       function captureFrame() {
         try {
           if (!map || !styleReady) { notify("onSnapshot", ""); return; }
-          var dataUrl = map.getCanvas().toDataURL("image/jpeg", 0.80);
-          notify("onSnapshot", dataUrl);
+          var captured = false;
+          map.once("render", function () {
+            if (captured) return;
+            captured = true;
+            try {
+              var dataUrl = map.getCanvas().toDataURL("image/jpeg", 0.80);
+              notify("onSnapshot", dataUrl);
+            } catch (_) {
+              notify("onSnapshot", "");
+            }
+          });
+          map.triggerRepaint();
         } catch (_) {
           notify("onSnapshot", "");
         }
@@ -343,7 +407,15 @@
         if (config.quality) currentQuality = config.quality;
         if (config.colors) currentColors = config.colors;
         if (config.styleUrl) currentStyleUrl = config.styleUrl;
-        if (config.route) pendingRoute = config.route;
+        if (config.route) {
+          var nextRouteId = config.route.routeId || null;
+          if (nextRouteId !== lastRouteId) {
+            lastRouteId = nextRouteId;
+            lastFlyover = null;
+            lastDonePointIndex = -1;
+          }
+          pendingRoute = config.route;
+        }
         if (config.photos) pendingPhotos = config.photos;
 
         if (map) {
@@ -359,14 +431,20 @@
           map = new mapboxgl.Map({
             container: "map",
             style: currentStyleUrl,
-            projection: "globe",
+            projection: "mercator",
             pitch: 56, bearing: -18, zoom: 12,
-            antialias: true,
-            preserveDrawingBuffer: true, // Obligatorio para capturar snapshots / canvas
+            antialias: false,
             pixelRatio: cappedDpr,
             maxPitch: 80,
             attributionControl: true
           });
+
+          try {
+            map.getCanvas().addEventListener("webglcontextlost", function (ev) {
+              if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+              notify("onError", "Se perdió el contexto WebGL 3D. Mostrando vista local.");
+            });
+          } catch (_) {}
 
           map.addControl(new mapboxgl.NavigationControl({ visualizePitch: true }), "top-right");
 
@@ -374,12 +452,51 @@
           map.on("dragstart", onUserGesture);
           map.on("rotatestart", onUserGesture);
 
+          var blankCheckDone = false;
+          function verifyCanvasNotBlack(attempt) {
+            if (blankCheckDone || !map) return;
+            try {
+              var checked = false;
+              map.once("render", function () {
+                if (checked || blankCheckDone) return;
+                checked = true;
+                try {
+                  var probe = document.createElement("canvas");
+                  probe.width = 16;
+                  probe.height = 16;
+                  var pctx = probe.getContext("2d");
+                  pctx.drawImage(map.getCanvas(), 0, 0, 16, 16);
+                  var data = pctx.getImageData(0, 0, 16, 16).data;
+                  var maxLum = 0;
+                  for (var i = 0; i < data.length; i += 4) {
+                    var lum = (data[i] + data[i + 1] + data[i + 2]) / 3;
+                    if (lum > maxLum) maxLum = lum;
+                  }
+                  if (maxLum >= 12) {
+                    blankCheckDone = true;
+                  } else if (attempt < 1) {
+                    setTimeout(function () { verifyCanvasNotBlack(attempt + 1); }, 1800);
+                  } else {
+                    blankCheckDone = true;
+                    notify("onError", "El canvas 3D online se mostró en negro. Cambiando a mapa HD offline.");
+                  }
+                } catch (_) {
+                  blankCheckDone = true;
+                }
+              });
+              map.triggerRepaint();
+            } catch (_) {
+              blankCheckDone = true;
+            }
+          }
+
           map.on("style.load", function () {
             styleReady = true;
             ensureTerrainAndSky();
             if (pendingRoute) renderRoute(pendingRoute);
             applyColors(currentColors);
             notify("onReady");
+            setTimeout(function () { verifyCanvasNotBlack(0); }, 2500);
           });
 
           map.on("error", function (e) {
@@ -393,11 +510,29 @@
 
       function loadMapboxAndInit(config) {
         if (mapboxScriptLoaded && window.mapboxgl) { initMap(config); return; }
+        var settled = false;
+        var timer = setTimeout(function () {
+          if (!settled) {
+            settled = true;
+            notify("onError", "Tiempo de espera agotado al descargar Mapbox GL JS.");
+          }
+        }, 10000);
         var script = document.createElement("script");
         script.src = "https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js";
         script.async = true;
-        script.onload = function () { mapboxScriptLoaded = true; initMap(config); };
-        script.onerror = function () { notify("onError", "No se pudo descargar Mapbox GL JS. Revisa tu conexión a internet."); };
+        script.onload = function () {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          mapboxScriptLoaded = true;
+          initMap(config);
+        };
+        script.onerror = function () {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          notify("onError", "No se pudo descargar Mapbox GL JS. Revisa tu conexión a internet.");
+        };
         document.head.appendChild(script);
       }
 
@@ -407,7 +542,9 @@
       window.video3dSetColors = applyColors;
       window.video3dSetStyle = setMapStyle;
       window.video3dSetPhotos = renderPhotoMarkers;
-      window.video3dUpdateFlyover = updateFlyover;
+      window.video3dMoveMarker = moveMarker;
+      window.video3dSetDoneIndex = function (idx) { applyDoneIndex(idx, false); };
+      window.video3dSetCameraState = setCameraState;
       window.video3dCaptureFrame = captureFrame;
       window.video3dRecenter = function () { camState.initialized = false; fitRoute(false); };
     })();

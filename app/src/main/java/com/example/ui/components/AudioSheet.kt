@@ -278,6 +278,7 @@ fun AudioSheet(
                     Text("Repetir canción para cubrir el vídeo", style = MaterialTheme.typography.bodyMedium, color = IceWhite, modifier = Modifier.weight(1f))
                     Switch(checked = track.loopToFit, onCheckedChange = { onUpdateTrack(track.copy(loopToFit = it)) })
                 }
+                val canSyncBeats = track.hasRealAnalysis && track.beatTimestampsMs.isNotEmpty()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -286,10 +287,26 @@ fun AudioSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Sincronizar fotos con beats", style = MaterialTheme.typography.bodyMedium, color = IceWhite)
-                        Text("Ajusta la aparición de fotos cercanas al pulso musical.", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
+                        Text(
+                            "Sincronizar fotos con beats",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (canSyncBeats) IceWhite else SlateMuted,
+                        )
+                        Text(
+                            when {
+                                !track.hasRealAnalysis -> "No se pudieron analizar beats reales en este dispositivo."
+                                track.beatTimestampsMs.isEmpty() -> "No se detectaron beats suficientes en esta canción."
+                                else -> "Ajusta la aparición de fotos cercanas al pulso musical."
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SlateMuted,
+                        )
                     }
-                    Switch(checked = track.syncPhotosToBeats, onCheckedChange = { onUpdateTrack(track.copy(syncPhotosToBeats = it)) })
+                    Switch(
+                        checked = track.syncPhotosToBeats && canSyncBeats,
+                        enabled = canSyncBeats,
+                        onCheckedChange = { onUpdateTrack(track.copy(syncPhotosToBeats = it)) },
+                    )
                 }
             }
         }
@@ -314,8 +331,15 @@ private fun WaveformPreview(
             .clip(RoundedCornerShape(14.dp))
             .background(DeepNavy)
             .padding(horizontal = 8.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxWidth().height(62.dp)) {
+        if (peaks.isEmpty()) {
+            Text(
+                "Forma de onda no disponible para este archivo.",
+                style = MaterialTheme.typography.labelMedium,
+                color = SlateMuted,
+            )
+        } else Canvas(modifier = Modifier.fillMaxWidth().height(62.dp)) {
             val w = size.width
             val h = size.height
             val midY = h * 0.5f

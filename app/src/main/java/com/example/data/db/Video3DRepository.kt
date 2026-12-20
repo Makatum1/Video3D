@@ -20,6 +20,12 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
+import kotlin.math.abs
+
+data class BackupImportResult(
+    val importedCount: Int,
+    val skippedDuplicates: Int,
+)
 
 /**
  * Repositorio local sobre Room + archivos privados en disco (GPX original intacto + JSON depurado + fotos).
@@ -58,6 +64,23 @@ class Video3DRepository(context: Context) {
 
     fun saveRouteColorTheme(theme: RouteColorTheme) {
         prefs.edit().putString("route_color", theme.id).apply()
+    }
+
+    fun loadSavedGalleryNames(): Set<String> {
+        return prefs.getStringSet("saved_gallery_videos", emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun markSavedToGallery(fileName: String) {
+        val updated = loadSavedGalleryNames().toMutableSet().apply { add(fileName) }
+        prefs.edit().putStringSet("saved_gallery_videos", updated).apply()
+    }
+
+    fun isSampleVideoSeeded(): Boolean {
+        return prefs.getBoolean("sample_video_seeded_puig_sat3d_v4", false)
+    }
+
+    fun markSampleVideoSeeded() {
+        prefs.edit().putBoolean("sample_video_seeded_puig_sat3d_v4", true).apply()
     }
 
     suspend fun saveActivity(route: ImportedRoute) = withContext(Dispatchers.IO) {
@@ -237,11 +260,24 @@ class Video3DRepository(context: Context) {
         entities.size
     }
 
-    suspend fun importBackupJson(input: InputStream): Int = withContext(Dispatchers.IO) {
+    suspend fun importBackupJson(input: InputStream): BackupImportResult = withContext(Dispatchers.IO) {
         val text = input.bufferedReader().use { it.readText() }
         val root = JSONObject(text)
+        val appName = root.optString("app", "")
+        val version = if (root.has("version") && !root.isNull("version")) root.optInt("version", -1) else -1
+        if (appName != "Video3D" || version !in 1..2) {
+            error("El archivo de copia no tiene una versión válida de Video3D (se esperaba versión 1 o 2).")
+        }
         val arr = root.optJSONArray("activities") ?: error("El archivo no es una copia válida de Video3D.")
+
+        data class ActivityKey(val name: String, val distanceMeters: Double, val createdAt: Long)
+
+        val existingKeys = dao.getAllActivitiesOnce()
+            .map { ActivityKey(it.name, it.distanceMeters, it.createdAt) }
+            .toMutableList()
+
         var importedCount = 0
+        var skippedDuplicates = 0
 
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
@@ -249,16 +285,27 @@ class Video3DRepository(context: Context) {
             val points = deserializePoints(ptsArr.toString())
             if (points.size < 2) continue
 
+            val name = obj.optString("name", "Ruta restaurada")
+            val createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+            val distanceMeters = obj.optDouble("distanceMeters", 0.0)
+            val isDuplicate = existingKeys.any {
+                it.name == name && it.createdAt == createdAt && abs(it.distanceMeters - distanceMeters) < 0.01
+            }
+            if (isDuplicate) {
+                skippedDuplicates++
+                continue
+            }
+
             val newId = UUID.randomUUID().toString()
             val pointsFile = File(routesDir, "$newId.json")
             pointsFile.writeText(serializePoints(points))
 
             val entity = ActivityEntity(
                 id = newId,
-                name = obj.optString("name", "Ruta restaurada"),
+                name = name,
                 fileName = obj.optString("fileName", "ruta.gpx"),
-                createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-                distanceMeters = obj.optDouble("distanceMeters", 0.0),
+                createdAt = createdAt,
+                distanceMeters = distanceMeters,
                 elevationGainMeters = obj.optNullableDouble("elevationGainMeters"),
                 elevationLossMeters = obj.optNullableDouble("elevationLossMeters"),
                 maxElevationMeters = obj.optNullableDouble("maxElevationMeters"),
@@ -285,9 +332,10 @@ class Video3DRepository(context: Context) {
                 originalGpxPath = null,
             )
             dao.insertActivity(entity)
+            existingKeys.add(ActivityKey(name, distanceMeters, createdAt))
             importedCount++
         }
-        importedCount
+        BackupImportResult(importedCount = importedCount, skippedDuplicates = skippedDuplicates)
     }
 
     private fun serializePoints(points: List<GpxPoint>): String {

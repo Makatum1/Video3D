@@ -68,23 +68,25 @@ fun StylesSheet(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Estilo del mapa", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    MapStylePreset.entries.forEach { preset ->
-                        val selected = preset == mapStyle
-                        Surface(
-                            color = if (selected) CyanAccent.copy(alpha = 0.2f) else NavyElevated.copy(alpha = 0.78f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, if (selected) CyanAccent else NavyBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("map_style_${preset.id}")
-                                .clickable { onSelectMapStyle(preset) },
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)) {
-                                Text(preset.label, style = MaterialTheme.typography.labelLarge, color = if (selected) CyanAccent else IceWhite, maxLines = 1)
+                MapStylePreset.entries.chunked(2).forEach { rowPresets ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        rowPresets.forEach { preset ->
+                            val selected = preset == mapStyle
+                            Surface(
+                                color = if (selected) CyanAccent.copy(alpha = 0.2f) else NavyElevated.copy(alpha = 0.78f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, if (selected) CyanAccent else NavyBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("map_style_${preset.id}")
+                                    .clickable { onSelectMapStyle(preset) },
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)) {
+                                    Text(preset.label, style = MaterialTheme.typography.labelLarge, color = if (selected) CyanAccent else IceWhite, maxLines = 1)
+                                }
                             }
                         }
                     }

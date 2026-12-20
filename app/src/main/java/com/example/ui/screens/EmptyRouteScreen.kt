@@ -31,7 +31,9 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Terrain
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,8 +80,11 @@ fun EmptyRouteScreen(
     errorMessage: String?,
     hasMapboxToken: Boolean,
     savedCount: Int,
+    exportedVideosCount: Int,
     onImportClick: () -> Unit,
+    onOpenSampleRoute: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenVideos: () -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -209,8 +214,36 @@ fun EmptyRouteScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(stringResource(R.string.empty_hint), style = MaterialTheme.typography.bodyMedium, color = SlateMuted.copy(alpha = 0.85f), textAlign = TextAlign.Center)
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onOpenSampleRoute,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .testTag("empty_open_sample_route_button"),
+            ) {
+                Icon(Icons.Rounded.Terrain, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Ver ejemplo: Puig Campana", color = CyanAccent)
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onOpenVideos,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .testTag("empty_open_videos_button"),
+            ) {
+                Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = SolarOrange, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    if (exportedVideosCount > 0) "Vídeos creados ($exportedVideosCount)" else "Vídeos creados",
+                    color = SolarOrange,
+                )
+            }
 
             if (!hasMapboxToken) {
                 Spacer(modifier = Modifier.height(18.dp))

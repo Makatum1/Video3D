@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -10,12 +11,16 @@ import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewAssetLoader
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -36,9 +41,16 @@ import com.example.data.RoutePhoto
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal const val MAP_ASSET_DOMAIN = "appassets.androidplatform.net"
+internal const val MAP_ASSET_PATH = "/assets/web/map3d.html"
+internal const val MAP_ASSET_URL = "https://$MAP_ASSET_DOMAIN$MAP_ASSET_PATH"
+
+internal fun isAllowedMapAssetUrl(scheme: String?, host: String?, path: String?): Boolean =
+    scheme == "https" && host == MAP_ASSET_DOMAIN && path == MAP_ASSET_PATH
+
 /**
- * Puente WebView para Mapbox GL JS con estilos, colores de ruta, marcadores de foto,
- * seguimiento suave de cámara y captura de snapshot (preserveDrawingBuffer: true).
+ * Puente WebView para Mapbox GL JS servido vía WebViewAssetLoader (HTTPS),
+ * enlaces externos en navegador, actualización ligera de marcador/cámara y snapshot bajo demanda.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -65,17 +77,30 @@ fun Mapbox3DWebView(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageLoaded by remember { mutableStateOf(false) }
+    var mapReady by remember { mutableStateOf(false) }
 
     val routePayloadJson = remember(route, qualityPreset) { buildRouteJson(route) }
     val qualityJson = remember(qualityPreset) { buildQualityJson(qualityPreset) }
     val colorsJson = remember(routeColorTheme) { buildColorsJson(routeColorTheme) }
     val photosJson = remember(photos, timeline) { buildPhotosJson(photos, timeline) }
 
+    LaunchedEffect(retryNonce, mapReady) {
+        if (!mapReady) {
+            delay(12_000L)
+            if (!mapReady) {
+                onStatusChanged(
+                    MapEngineStatus.Error("Mapbox tardó demasiado en responder. Mostrando vista local."),
+                )
+            }
+        }
+    }
+
     LaunchedEffect(retryNonce) {
         if (retryNonce > 0) {
             pageLoaded = false
+            mapReady = false
             onStatusChanged(MapEngineStatus.Loading)
-            webViewRef?.loadUrl("file:///android_asset/web/map3d.html")
+            webViewRef?.loadUrl(MAP_ASSET_URL)
         }
     }
 
@@ -133,23 +158,29 @@ fun Mapbox3DWebView(
         }
     }
 
-    LaunchedEffect(pageLoaded, flyoverSample, isPlaying, followCamera, focusPhoto) {
-        if (pageLoaded && flyoverSample != null) {
-            val payload = JSONObject().apply {
-                put("lat", flyoverSample.latitude)
-                put("lng", flyoverSample.longitude)
-                put("progress", flyoverSample.progress.toDouble())
-                put("pointIndex", flyoverSample.pointIndex)
-                put("bearing", flyoverSample.smoothedBearingDeg)
-                put("isPlaying", isPlaying)
-                put("followCamera", followCamera)
-                put("focusPhoto", focusPhoto)
-                if (flyoverSample.elevationMeters != null) {
-                    put("elevationMeters", flyoverSample.elevationMeters)
-                }
-            }
+    LaunchedEffect(pageLoaded, isPlaying, followCamera, focusPhoto) {
+        if (pageLoaded) {
             webViewRef?.evaluateJavascript(
-                "window.video3dUpdateFlyover && window.video3dUpdateFlyover($payload);",
+                "window.video3dSetCameraState && window.video3dSetCameraState($isPlaying,$followCamera,$focusPhoto);",
+                null,
+            )
+        }
+    }
+
+    LaunchedEffect(pageLoaded, flyoverSample?.pointIndex) {
+        val pointIndex = flyoverSample?.pointIndex
+        if (pageLoaded && pointIndex != null) {
+            webViewRef?.evaluateJavascript(
+                "window.video3dSetDoneIndex && window.video3dSetDoneIndex($pointIndex);",
+                null,
+            )
+        }
+    }
+
+    LaunchedEffect(pageLoaded, flyoverSample) {
+        if (pageLoaded && flyoverSample != null) {
+            webViewRef?.evaluateJavascript(
+                "window.video3dMoveMarker && window.video3dMoveMarker(${flyoverSample.latitude},${flyoverSample.longitude},${flyoverSample.smoothedBearingDeg});",
                 null,
             )
         }
@@ -192,6 +223,10 @@ fun Mapbox3DWebView(
         modifier = modifier,
         factory = { context ->
             onStatusChanged(MapEngineStatus.Loading)
+            val assetLoader = WebViewAssetLoader.Builder()
+                .setDomain(MAP_ASSET_DOMAIN)
+                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+                .build()
             WebView(context).apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -202,7 +237,7 @@ fun Mapbox3DWebView(
                     javaScriptEnabled = true
                     domStorageEnabled = true
                     databaseEnabled = false
-                    allowFileAccess = true
+                    allowFileAccess = false
                     allowContentAccess = false
                     cacheMode = WebSettings.LOAD_DEFAULT
                     mediaPlaybackRequiresUserGesture = false
@@ -214,7 +249,10 @@ fun Mapbox3DWebView(
                     object {
                         @JavascriptInterface
                         fun onReady() {
-                            mainHandler.post { onStatusChanged(MapEngineStatus.Ready) }
+                            mainHandler.post {
+                                mapReady = true
+                                onStatusChanged(MapEngineStatus.Ready)
+                            }
                         }
 
                         @JavascriptInterface
@@ -239,6 +277,33 @@ fun Mapbox3DWebView(
                     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val url = request?.url ?: return null
+                        return assetLoader.shouldInterceptRequest(url)
+                    }
+
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): Boolean {
+                        val uri = request?.url ?: return true
+                        if (isAllowedMapAssetUrl(uri.scheme, uri.host, uri.path)) {
+                            return false
+                        }
+                        if (uri.scheme == "https" || uri.scheme == "http") {
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }
+                        }
+                        return true
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         pageLoaded = true
@@ -255,8 +320,35 @@ fun Mapbox3DWebView(
                             onStatusChanged(MapEngineStatus.Error(msg))
                         }
                     }
+
+                    override fun onReceivedHttpError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        errorResponse: WebResourceResponse?,
+                    ) {
+                        super.onReceivedHttpError(view, request, errorResponse)
+                        val host = request?.url?.host.orEmpty()
+                        val code = errorResponse?.statusCode ?: return
+                        if (host.contains("mapbox.com") && (code == 401 || code == 403) && !mapReady) {
+                            onStatusChanged(
+                                MapEngineStatus.Error("Token de Mapbox no autorizado (HTTP $code)."),
+                            )
+                        }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?,
+                    ): Boolean {
+                        mainHandler.post {
+                            onStatusChanged(
+                                MapEngineStatus.Error("El motor WebView se detuvo. Mostrando vista local."),
+                            )
+                        }
+                        return true
+                    }
                 }
-                loadUrl("file:///android_asset/web/map3d.html")
+                loadUrl(MAP_ASSET_URL)
                 webViewRef = this
             }
         },
@@ -312,6 +404,7 @@ private fun buildRouteJson(route: ImportedRoute): JSONObject {
         coords.put(pair)
     }
     return JSONObject().apply {
+        put("routeId", route.activityId)
         put("coords", coords)
         put("minLon", route.minLon)
         put("maxLon", route.maxLon)

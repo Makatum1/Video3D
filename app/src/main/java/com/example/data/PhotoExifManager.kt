@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -14,6 +15,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.cos
 
 /**
  * Lee metadatos EXIF (GPS y fecha/hora) de fotos elegidas con el selector de Android,
@@ -25,8 +27,13 @@ import kotlin.math.abs
  * 3. Sin GPS ni hora válida -> marca como PENDING_MANUAL (NO inventa ubicación sin confirmación).
  */
 object PhotoExifManager {
+    private const val TAG = "PhotoExifManager"
     private const val MAX_DIMENSION_PX = 1440
     private const val JPEG_QUALITY = 84
+    private const val METERS_PER_DEGREE = 111_320.0
+    private const val LOOP_DISAMBIGUATION_DISTANCE_METERS = 50.0
+    private const val TAG_OFFSET_TIME_ORIGINAL = "OffsetTimeOriginal"
+    private const val TAG_OFFSET_TIME = "OffsetTime"
     const val OUTSIDE_ROUTE_THRESHOLD_METERS = 250.0
 
     data class PhotoImportResult(
@@ -35,6 +42,7 @@ object PhotoExifManager {
         val matchedByTime: Int,
         val pendingManual: Int,
         val outsideRouteWarnings: Int,
+        val assumedTimeZoneWarnings: Int = 0,
     )
 
     fun importPhotos(
@@ -49,6 +57,7 @@ object PhotoExifManager {
         var timeCount = 0
         var pendingCount = 0
         var outsideCount = 0
+        var assumedTzCount = 0
 
         for (uri in uris) {
             try {
@@ -59,6 +68,7 @@ object PhotoExifManager {
                 var lat: Double? = null
                 var lon: Double? = null
                 var takenAt: Long? = null
+                var assumedDeviceTimeZone = false
                 var orientation = ExifInterface.ORIENTATION_NORMAL
 
                 context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -70,8 +80,15 @@ object PhotoExifManager {
                     }
                     val dateRaw = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                         ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                    val offsetRaw = exif.getAttribute(TAG_OFFSET_TIME_ORIGINAL)
+                        ?: exif.getAttribute(TAG_OFFSET_TIME)
                     if (!dateRaw.isNullOrBlank()) {
-                        takenAt = parseExifDateTime(dateRaw)
+                        val parsed = parseExifDateTime(dateRaw, offsetRaw)
+                        takenAt = parsed.epochMillis
+                        assumedDeviceTimeZone = parsed.assumedDeviceTimeZone
+                        if (assumedDeviceTimeZone) {
+                            Log.w(TAG, "Foto sin OffsetTimeOriginal; se asume zona horaria del dispositivo: $label")
+                        }
                     }
                     orientation = exif.getAttributeInt(
                         ExifInterface.TAG_ORIENTATION,
@@ -79,16 +96,29 @@ object PhotoExifManager {
                     )
                 }
 
-                val placement = matchToRoute(lat, lon, takenAt, timeline)
+                val outFile = File(photosDir, "$photoId.jpg")
+                if (!saveResizedJpeg(context, uri, outFile, orientation)) {
+                    runCatching { outFile.delete() }
+                    continue
+                }
+
+                val placement = matchToRoute(
+                    lat = lat,
+                    lon = lon,
+                    takenAtMillis = takenAt,
+                    timeline = timeline,
+                    cleanedPoints = route.cleanedPoints,
+                )
+                // Contabilizar únicamente tras guardar correctamente la imagen en disco.
                 when (placement.source) {
                     PhotoSource.EXIF_GPS -> gpsCount++
                     PhotoSource.EXIF_TIME -> timeCount++
                     PhotoSource.PENDING_MANUAL, PhotoSource.MANUAL -> pendingCount++
                 }
                 if (placement.isOutsideRoute) outsideCount++
-
-                val outFile = File(photosDir, "$photoId.jpg")
-                if (!saveResizedJpeg(context, uri, outFile, orientation)) continue
+                if (assumedDeviceTimeZone && (placement.source == PhotoSource.EXIF_TIME || (placement.source == PhotoSource.EXIF_GPS && lat != null))) {
+                    assumedTzCount++
+                }
 
                 imported.add(
                     RoutePhoto(
@@ -117,6 +147,7 @@ object PhotoExifManager {
             matchedByTime = timeCount,
             pendingManual = pendingCount,
             outsideRouteWarnings = outsideCount,
+            assumedTimeZoneWarnings = assumedTzCount,
         )
     }
 
@@ -132,60 +163,118 @@ object PhotoExifManager {
         lon: Double?,
         takenAtMillis: Long?,
         timeline: FlyoverTimeline,
+        cleanedPoints: List<GpxPoint>? = null,
     ): PlacementMatch {
-        val pts = timeline.points
-        if (pts.size < 2 || timeline.totalDistanceMeters <= 0.0) {
+        val useCleaned = cleanedPoints != null && cleanedPoints.size >= 2
+        val pts = if (useCleaned) cleanedPoints else timeline.points
+        if (pts.size < 2) {
             return PlacementMatch(progress = null, source = PhotoSource.PENDING_MANUAL)
         }
 
-        // 1. GPS EXIF -> punto más cercano del GPX (si está fuera > 250 m, avisa)
+        val cumDist = if (useCleaned) buildCumulativeDistances(pts) else timeline.cumulativeDistancesMeters
+        val totalDist = cumDist.lastOrNull() ?: 0.0
+        if (totalDist <= 0.0) {
+            return PlacementMatch(progress = null, source = PhotoSource.PENDING_MANUAL)
+        }
+
+        // 1. GPS EXIF -> proyección sobre el segmento más cercano de cleanedPoints
+        //    (si hay timestamp y el recorrido pasa dos veces cerca, desambigua por hora).
         if (lat != null && lon != null && lat.isFinite() && lon.isFinite()) {
-            var bestIdx = 0
-            var bestDist = Double.MAX_VALUE
-            for (i in pts.indices) {
-                val d = GpxCleaner.haversineMeters(lat, lon, pts[i].latitude, pts[i].longitude)
-                if (d < bestDist) {
-                    bestDist = d
-                    bestIdx = i
+            data class SegmentCandidate(
+                val distMeters: Double,
+                val progress: Float,
+                val estimatedTimeMs: Long?,
+            )
+
+            val candidates = ArrayList<SegmentCandidate>(pts.size - 1)
+            var minDist = Double.MAX_VALUE
+            var bestCandidate: SegmentCandidate? = null
+
+            for (i in 0 until pts.lastIndex) {
+                val p0 = pts[i]
+                val p1 = pts[i + 1]
+                val midLatRad = Math.toRadians((p0.latitude + p1.latitude) * 0.5)
+                val cosLat = cos(midLatRad).coerceAtLeast(1e-6)
+                val ax = (p0.longitude - lon) * METERS_PER_DEGREE * cosLat
+                val ay = (p0.latitude - lat) * METERS_PER_DEGREE
+                val bx = (p1.longitude - lon) * METERS_PER_DEGREE * cosLat
+                val by = (p1.latitude - lat) * METERS_PER_DEGREE
+                val dx = bx - ax
+                val dy = by - ay
+                val segLenSq = dx * dx + dy * dy
+                val t = if (segLenSq > 1e-12) (-(ax * dx + ay * dy) / segLenSq).coerceIn(0.0, 1.0) else 0.0
+
+                val projLat = p0.latitude + (p1.latitude - p0.latitude) * t
+                val projLon = p0.longitude + (p1.longitude - p0.longitude) * t
+                val d = GpxCleaner.haversineMeters(lat, lon, projLat, projLon)
+                val projDist = cumDist[i] + t * (cumDist[i + 1] - cumDist[i])
+                val progress = (projDist / totalDist).toFloat().coerceIn(0f, 1f)
+
+                val estTime = if (p0.timeEpochMillis != null && p1.timeEpochMillis != null) {
+                    (p0.timeEpochMillis + (p1.timeEpochMillis - p0.timeEpochMillis) * t).toLong()
+                } else {
+                    p0.timeEpochMillis ?: p1.timeEpochMillis
+                }
+
+                val candidate = SegmentCandidate(d, progress, estTime)
+                candidates.add(candidate)
+                if (d < minDist) {
+                    minDist = d
+                    bestCandidate = candidate
                 }
             }
-            val progress = (timeline.cumulativeDistancesMeters[bestIdx] / timeline.totalDistanceMeters)
-                .toFloat().coerceIn(0f, 1f)
+
+            val chosen = if (takenAtMillis != null && bestCandidate != null) {
+                val threshold = if (minDist <= OUTSIDE_ROUTE_THRESHOLD_METERS) {
+                    minOf(minDist + LOOP_DISAMBIGUATION_DISTANCE_METERS, OUTSIDE_ROUTE_THRESHOLD_METERS)
+                } else {
+                    minDist + LOOP_DISAMBIGUATION_DISTANCE_METERS
+                }
+                candidates
+                    .filter { it.distMeters <= threshold && it.estimatedTimeMs != null }
+                    .minByOrNull { abs((it.estimatedTimeMs ?: 0L) - takenAtMillis) }
+                    ?: bestCandidate
+            } else {
+                bestCandidate
+            } ?: return PlacementMatch(progress = null, source = PhotoSource.PENDING_MANUAL)
+
             return PlacementMatch(
-                progress = progress,
+                progress = chosen.progress,
                 source = PhotoSource.EXIF_GPS,
-                distanceFromRouteMeters = bestDist,
-                isOutsideRoute = bestDist > OUTSIDE_ROUTE_THRESHOLD_METERS,
+                distanceFromRouteMeters = chosen.distMeters,
+                isOutsideRoute = chosen.distMeters > OUTSIDE_ROUTE_THRESHOLD_METERS,
             )
         }
 
         // 2. Sin GPS pero con timestamp válido -> interpolar exactamente sobre el GPX
-        if (takenAtMillis != null && timeline.hasTimeData) {
+        val hasTime = if (useCleaned) pts.any { it.timeEpochMillis != null } else timeline.hasTimeData
+        if (takenAtMillis != null && hasTime) {
             val firstEpoch = pts.firstOrNull { it.timeEpochMillis != null }?.timeEpochMillis
             val lastEpoch = pts.lastOrNull { it.timeEpochMillis != null }?.timeEpochMillis
             if (firstEpoch != null && lastEpoch != null && lastEpoch > firstEpoch) {
                 val margin = 2L * 3600L * 1000L // tolerancia de zona horaria
                 if (takenAtMillis in (firstEpoch - margin)..(lastEpoch + margin)) {
-                    // Buscar intervalo exacto para interpolar linealmente
+                    val isOutsideTimeRange = takenAtMillis < firstEpoch || takenAtMillis > lastEpoch
                     val clampedTime = takenAtMillis.coerceIn(firstEpoch, lastEpoch)
                     var prevIdx = -1
                     for (i in pts.indices) {
                         val t = pts[i].timeEpochMillis ?: continue
                         if (t >= clampedTime) {
-                            if (prevIdx >= 0) {
+                            val progress = if (prevIdx >= 0) {
                                 val t0 = pts[prevIdx].timeEpochMillis ?: t
                                 val dt = (t - t0).coerceAtLeast(1L)
                                 val frac = ((clampedTime - t0).toDouble() / dt.toDouble()).coerceIn(0.0, 1.0)
-                                val d0 = timeline.cumulativeDistancesMeters[prevIdx]
-                                val d1 = timeline.cumulativeDistancesMeters[i]
-                                val dist = d0 + (d1 - d0) * frac
-                                val progress = (dist / timeline.totalDistanceMeters).toFloat().coerceIn(0f, 1f)
-                                return PlacementMatch(progress = progress, source = PhotoSource.EXIF_TIME)
+                                val d0 = cumDist[prevIdx]
+                                val d1 = cumDist[i]
+                                ((d0 + (d1 - d0) * frac) / totalDist).toFloat().coerceIn(0f, 1f)
                             } else {
-                                val progress = (timeline.cumulativeDistancesMeters[i] / timeline.totalDistanceMeters)
-                                    .toFloat().coerceIn(0f, 1f)
-                                return PlacementMatch(progress = progress, source = PhotoSource.EXIF_TIME)
+                                (cumDist[i] / totalDist).toFloat().coerceIn(0f, 1f)
                             }
+                            return PlacementMatch(
+                                progress = progress,
+                                source = PhotoSource.EXIF_TIME,
+                                isOutsideRoute = isOutsideTimeRange,
+                            )
                         }
                         prevIdx = i
                     }
@@ -200,9 +289,12 @@ object PhotoExifManager {
                             bestIdx = i
                         }
                     }
-                    val progress = (timeline.cumulativeDistancesMeters[bestIdx] / timeline.totalDistanceMeters)
-                        .toFloat().coerceIn(0f, 1f)
-                    return PlacementMatch(progress = progress, source = PhotoSource.EXIF_TIME)
+                    val progress = (cumDist[bestIdx] / totalDist).toFloat().coerceIn(0f, 1f)
+                    return PlacementMatch(
+                        progress = progress,
+                        source = PhotoSource.EXIF_TIME,
+                        isOutsideRoute = isOutsideTimeRange,
+                    )
                 }
             }
         }
@@ -212,6 +304,19 @@ object PhotoExifManager {
             progress = null,
             source = PhotoSource.PENDING_MANUAL,
         )
+    }
+
+    private fun buildCumulativeDistances(points: List<GpxPoint>): DoubleArray {
+        val cumDist = DoubleArray(points.size)
+        var acc = 0.0
+        for (i in 1 until points.size) {
+            acc += GpxCleaner.haversineMeters(
+                points[i - 1].latitude, points[i - 1].longitude,
+                points[i].latitude, points[i].longitude,
+            )
+            cumDist[i] = acc
+        }
+        return cumDist
     }
 
     private fun saveResizedJpeg(
@@ -264,16 +369,38 @@ object PhotoExifManager {
         }
     }
 
-    private fun parseExifDateTime(raw: String): Long? {
+    private data class ParsedExifTime(
+        val epochMillis: Long?,
+        val assumedDeviceTimeZone: Boolean,
+    )
+
+    private fun parseExifDateTime(raw: String, offsetRaw: String?): ParsedExifTime {
+        val parsedTz = parseExifOffsetTimeZone(offsetRaw)
+        val assumedDeviceTz = parsedTz == null
         return try {
             val sdf = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).apply {
                 isLenient = false
-                timeZone = TimeZone.getDefault()
+                timeZone = parsedTz ?: TimeZone.getDefault()
             }
-            sdf.parse(raw.trim())?.time
+            ParsedExifTime(
+                epochMillis = sdf.parse(raw.trim())?.time,
+                assumedDeviceTimeZone = assumedDeviceTz,
+            )
         } catch (_: Exception) {
-            null
+            ParsedExifTime(epochMillis = null, assumedDeviceTimeZone = false)
         }
+    }
+
+    private fun parseExifOffsetTimeZone(offsetRaw: String?): TimeZone? {
+        val cleaned = offsetRaw?.trim().orEmpty()
+        if (cleaned.isEmpty()) return null
+        if (cleaned.equals("Z", ignoreCase = true)) return TimeZone.getTimeZone("GMT")
+        val normalized = when {
+            Regex("^[+-]\\d{2}:\\d{2}$").matches(cleaned) -> "GMT$cleaned"
+            Regex("^[+-]\\d{4}$").matches(cleaned) -> "GMT${cleaned.substring(0, 3)}:${cleaned.substring(3, 5)}"
+            else -> return null
+        }
+        return TimeZone.getTimeZone(normalized)
     }
 
     private fun queryDisplayName(context: Context, uri: Uri): String? {

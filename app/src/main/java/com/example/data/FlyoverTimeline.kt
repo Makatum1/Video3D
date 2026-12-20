@@ -181,6 +181,13 @@ class FlyoverTimeline(
                     }
                     cumGain[i] = gainAcc
                 }
+                val targetGain = route.stats.elevationGainMeters
+                if (targetGain != null && targetGain > 0.0 && gainAcc > 0.0) {
+                    val scale = targetGain / gainAcc
+                    for (i in 0 until n) {
+                        cumGain[i] *= scale
+                    }
+                }
             }
 
             val firstTime = pts.firstOrNull { it.timeEpochMillis != null }?.timeEpochMillis

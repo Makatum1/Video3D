@@ -122,6 +122,7 @@ data class AudioTrack(
     val volume: Float = 0.9f,
     val loopToFit: Boolean = true,
     val syncPhotosToBeats: Boolean = false,
+    val hasRealAnalysis: Boolean = true,
 ) {
     val effectiveDurationMs: Long
         get() = (trimEndMs - trimStartMs).coerceAtLeast(500L)
@@ -137,9 +138,9 @@ enum class QualityPreset(
     val enableAtmosphere: Boolean,
     val maxMapPoints: Int,
 ) {
-    LOW("low", 1.0, 1.15, false, 900),
-    MEDIUM("medium", 1.5, 1.35, true, 1800),
-    HIGH("high", 2.5, 1.55, true, 3200),
+    LOW("low", 1.25, 1.15, false, 2_500),
+    MEDIUM("medium", 2.0, 1.35, true, 6_000),
+    HIGH("high", 3.0, 1.55, true, 12_000),
 }
 
 /**
@@ -150,8 +151,9 @@ enum class MapStylePreset(
     val label: String,
     val mapboxStyleUrl: String,
 ) {
-    SATELLITE("satellite", "Satélite", "mapbox://styles/mapbox/satellite-streets-v12"),
-    OUTDOORS("outdoors", "Relieve", "mapbox://styles/mapbox/outdoors-v12"),
+    NORMAL("normal", "Normal", "mapbox://styles/mapbox/streets-v12"),
+    SATELLITE("satellite", "Satélite 3D", "mapbox://styles/mapbox/satellite-streets-v12"),
+    OUTDOORS("outdoors", "Topo", "mapbox://styles/mapbox/outdoors-v12"),
     DARK("dark", "Nocturno", "mapbox://styles/mapbox/dark-v11"),
 }
 
@@ -175,9 +177,10 @@ enum class RouteColorTheme(
 }
 
 /**
- * Velocidades disponibles para la animación del sobrevuelo (1x a 16x).
+ * Velocidades disponibles para la animación del sobrevuelo y la exportación MP4 (0,5x a 16x).
  */
 enum class FlyoverSpeed(val multiplier: Float, val label: String) {
+    X0_5(0.5f, "0,5x"),
     X1(1f, "1x"),
     X2(2f, "2x"),
     X4(4f, "4x"),
@@ -195,9 +198,9 @@ enum class ExportAspectRatio(val id: String, val label: String, val widthFactor:
 }
 
 enum class ExportResolution(val id: String, val label: String, val shortEdgePx: Int, val bitRateBps: Int) {
-    FHD_1080("1080p", "1080p", 1080, 7_500_000),
-    UHD_4K("4k", "4K", 2160, 16_000_000),
-    HD_720("720p", "720p", 720, 4_200_000),
+    FHD_1080("1080p", "1080p", 1080, 14_000_000),
+    UHD_4K("4k", "4K", 2160, 28_000_000),
+    HD_720("720p", "720p", 720, 7_500_000),
 }
 
 enum class ExportDuration(val seconds: Int, val label: String) {
@@ -211,7 +214,6 @@ enum class ExportDuration(val seconds: Int, val label: String) {
 @Immutable
 data class ExportOptions(
     val duration: ExportDuration = ExportDuration.AUTO_GPX,
-    val customSeconds: Int = 30,
     val resolution: ExportResolution = ExportResolution.FHD_1080,
     val aspectRatio: ExportAspectRatio = ExportAspectRatio.VERTICAL_9_16,
     val showStats: Boolean = true,
@@ -243,18 +245,25 @@ data class ExportOptions(
 
     /**
      * Calcula una duración coherente con la ruta GPX cuando [duration] es AUTO_GPX
-     * (entre 15 s y 90 s según distancia/duración real).
+     * (entre 15 s y 90 s base a 1x) y la ajusta según la velocidad [playbackSpeed].
      */
-    fun resolvedDurationSeconds(route: ImportedRoute?): Int {
-        if (duration != ExportDuration.AUTO_GPX) {
-            return duration.seconds.coerceIn(5, 180)
+    fun resolvedDurationSeconds(
+        route: ImportedRoute?,
+        playbackSpeed: FlyoverSpeed = FlyoverSpeed.X1,
+    ): Int {
+        val baseSeconds = if (duration != ExportDuration.AUTO_GPX) {
+            duration.seconds.coerceIn(5, 180)
+        } else if (route == null) {
+            30
+        } else {
+            val distKm = route.stats.distanceMeters / 1000.0
+            val rawTimeMin = (route.stats.movingTimeMillis ?: route.stats.totalTimeMillis ?: 0L) / 60_000.0
+            val byDistance = (14.0 + distKm * 0.9).toInt()
+            val byTime = if (rawTimeMin > 1.0) (14.0 + rawTimeMin * 0.10).toInt() else byDistance
+            maxOf(byDistance, byTime).coerceIn(15, 42)
         }
-        if (route == null) return customSeconds.coerceIn(10, 120)
-        val distKm = route.stats.distanceMeters / 1000.0
-        val rawTimeMin = (route.stats.movingTimeMillis ?: route.stats.totalTimeMillis ?: 0L) / 60_000.0
-        val byDistance = (15.0 + distKm * 1.4).toInt()
-        val byTime = if (rawTimeMin > 1.0) (15.0 + rawTimeMin * 0.45).toInt() else byDistance
-        return maxOf(byDistance, byTime).coerceIn(15, 90)
+        val mult = playbackSpeed.multiplier.coerceAtLeast(0.5f)
+        return Math.round(baseSeconds / mult).coerceIn(5, 180)
     }
 }
 
@@ -270,6 +279,21 @@ sealed interface ExportStatus {
     ) : ExportStatus
     data class Error(val message: String) : ExportStatus
 }
+
+/**
+ * Vídeo MP4 generado localmente y disponible en el apartado de Vídeos creados.
+ */
+@Immutable
+data class ExportedVideoItem(
+    val filePath: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val lastModifiedMillis: Long,
+    val durationMillis: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val savedToGallery: Boolean = false,
+)
 
 /**
  * Estado del motor de mapa 3D (Mapbox GL JS en WebView o vista previa local).
@@ -294,7 +318,18 @@ enum class ActiveSheet {
     EXPORT,
     HISTORY,
     STYLES,
+    VIDEOS,
 }
+
+/**
+ * Estado de alta frecuencia de la reproducción del sobrevuelo (separado de [Video3DUiState]
+ * para evitar recomponer toda la pantalla a ~60 Hz).
+ */
+@Immutable
+data class PlaybackState(
+    val progress: Float = 0f,
+    val currentSample: FlyoverSample? = null,
+)
 
 /**
  * Estado global de Video3D (Relive 3D completo).
@@ -323,16 +358,16 @@ data class Video3DUiState(
     val showCleaningDetails: Boolean = false,
     val recenterNonce: Int = 0,
     val mapRetryNonce: Int = 0,
-    // Controles de sobrevuelo
+    // Controles de sobrevuelo (progress y currentSample viven en PlaybackState)
     val isPlaying: Boolean = false,
-    val progress: Float = 0f,
-    val playbackSpeed: FlyoverSpeed = FlyoverSpeed.X2,
+    val playbackSpeed: FlyoverSpeed = FlyoverSpeed.X1,
     val followCamera: Boolean = true,
     val focusCameraOnPhotos: Boolean = true,
-    val currentSample: FlyoverSample? = null,
     // Exportación de vídeo MP4
     val exportOptions: ExportOptions = ExportOptions(),
     val exportStatus: ExportStatus = ExportStatus.Idle,
+    val exportedVideos: List<ExportedVideoItem> = emptyList(),
+    val previewVideo: ExportedVideoItem? = null,
     // Historial local
     val historyQuery: String = "",
 )

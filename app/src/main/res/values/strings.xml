@@ -1,35 +1,22 @@
 <resources>
     <string name="app_name">Video3D</string>
     <string name="phase_badge">VIDEO3D · ESTUDIO COMPLETO</string>
-    <string name="import_gpx">Importar GPX</string>
-    <string name="change_gpx">Cambiar GPX</string>
     <string name="importing_gpx">Analizando y limpiando ruta GPX…</string>
 
     <!-- Empty state -->
     <string name="empty_title">Convierte tu ruta GPX en un escenario 3D</string>
     <string name="empty_subtitle">Selecciona un archivo .gpx desde tu móvil Android para limpiar saltos de GPS, calcular estadísticas precisas y explorar el recorrido en satélite 3D.</string>
     <string name="empty_cta">Seleccionar archivo GPX</string>
-    <string name="empty_hint">Compatible con archivos de Strava, Garmin, Wikiloc, Komoot y Polar.</string>
-    <string name="empty_feature_clean">Limpieza GPS</string>
-    <string name="empty_feature_stats">Métricas reales</string>
-    <string name="empty_feature_3d">Relieve 3D</string>
-
-    <!-- Quality selector -->
-    <string name="quality_label">Calidad 3D</string>
-    <string name="quality_low">Baja</string>
-    <string name="quality_medium">Media</string>
-    <string name="quality_high">Alta</string>
 
     <!-- Map actions & states -->
     <string name="cd_recenter_route">Centrar vista en la ruta</string>
     <string name="cd_toggle_stats_sheet">Mostrar u ocultar estadísticas</string>
-    <string name="cd_open_quality_menu">Ajustar calidad del mapa 3D</string>
     <string name="cd_import_gpx">Importar archivo GPX</string>
     <string name="cd_app_logo">Icono de Video3D</string>
     <string name="cd_close_banner">Cerrar aviso</string>
 
     <string name="map_missing_token_title">Falta el token de Mapbox</string>
-    <string name="map_missing_token_body">Añade MAPBOX_ACCESS_TOKEN en el panel Secrets de AI Studio para activar el satélite y relieve 3D real. Mientras tanto ves la vista previa 3D local de tu trazado.</string>
+    <string name="map_missing_token_body">Añade MAPBOX_ACCESS_TOKEN en Secrets para activar satélite 3D online en tus propias rutas GPX. El ejemplo de Puig Campana incluye mapa satélite 3D offline.</string>
     <string name="map_error_title">No se pudo cargar el mapa Mapbox</string>
     <string name="map_error_retry">Reintentar</string>
     <string name="map_offline_notice">Sin conexión: mostrando vista previa local en relieve de tu ruta.</string>
@@ -48,7 +35,6 @@
     <string name="stat_avg_pace">Ritmo medio</string>
     <string name="stat_max_alt">Altitud máx.</string>
     <string name="stat_min_alt">Altitud mín.</string>
-    <string name="stat_not_available">—</string>
 
     <!-- Cleaning summary -->
     <string name="cleaning_title">Limpieza de datos GPS</string>
@@ -67,10 +53,6 @@
     <string name="flyover_restart">Reiniciar sobrevuelo</string>
     <string name="flyover_back">Retroceder un 10%</string>
     <string name="flyover_forward">Avanzar un 10%</string>
-    <string name="flyover_follow_on">Seguimiento ON</string>
-    <string name="flyover_follow_off">Cámara libre</string>
-    <string name="flyover_summary_button">Resumen</string>
-    <string name="flyover_speed_label">Velocidad</string>
     <string name="flyover_elevation_profile">Perfil de altitud</string>
     <string name="flyover_profile_hint">Toca o arrastra para saltar</string>
     <string name="flyover_no_elevation">Este archivo GPX no contiene datos de altitud.</string>
@@ -82,10 +64,4 @@
     <string name="cd_toggle_summary_sheet">Abrir resumen y limpieza de ruta</string>
     <string name="cd_toggle_follow_camera">Activar o desactivar seguimiento de cámara</string>
     <string name="cd_close_summary_sheet">Cerrar resumen</string>
-
-    <!-- Errors -->
-    <string name="error_gpx_read">No se pudo leer el archivo seleccionado.</string>
-    <string name="error_gpx_empty">El archivo GPX no contiene puntos de ruta válidos.</string>
-    <string name="error_gpx_parse">El archivo no parece ser un GPX válido (%1$s).</string>
-    <string name="error_dismiss">Entendido</string>
 </resources>

@@ -6,8 +6,7 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="file" path="exports/" />
+    <exclude domain="file" path="photos/" />
+    <exclude domain="file" path="audio/" />
 </full-backup-content>

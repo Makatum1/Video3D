@@ -6,6 +6,7 @@ import com.example.data.ExportAspectRatio
 import com.example.data.ExportDuration
 import com.example.data.ExportOptions
 import com.example.data.ExportResolution
+import com.example.data.FlyoverSpeed
 import com.example.data.FlyoverTimeline
 import com.example.data.GpxCleaner
 import com.example.data.GpxParser
@@ -14,6 +15,7 @@ import com.example.data.ImportedRoute
 import com.example.data.PhotoExifManager
 import com.example.data.PhotoSource
 import com.example.data.RouteStatsCalculator
+import com.example.data.Video3DUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -104,6 +106,50 @@ class GpxEngineUnitTest {
         assertEquals(1, cleaned.report.elevationSpikesClamped)
         val stats = RouteStatsCalculator.calculate(cleaned.cleanedPoints)
         assertTrue((stats.maxElevationMeters ?: 9999.0) < 1050.0)
+    }
+
+    @Test
+    fun firstElevationZeroAndRestAt1200() {
+        val points = List(12) { idx ->
+            val ele = if (idx == 0) 0.0 else 1200.0
+            GpxPoint(40.000 + idx * 0.001, -3.000, ele, idx * 10_000L)
+        }
+        val cleaned = GpxCleaner.clean(points)
+        assertEquals(1, cleaned.report.elevationSpikesClamped)
+        val stats = RouteStatsCalculator.calculate(cleaned.cleanedPoints)
+        assertEquals(1200.0, stats.minElevationMeters ?: -1.0, 1.0)
+        assertEquals(1200.0, stats.maxElevationMeters ?: -1.0, 1.0)
+        assertEquals(0.0, stats.elevationGainMeters ?: -1.0, 1.0)
+    }
+
+    @Test
+    fun persistentElevationJumpWithoutTimeIsAccepted() {
+        val points = List(14) { idx ->
+            val ele = if (idx < 6) 1000.0 else 1120.0
+            GpxPoint(40.000 + idx * 0.001, -3.000, ele, null)
+        }
+        val cleaned = GpxCleaner.clean(points)
+        assertEquals(0, cleaned.report.elevationSpikesClamped)
+        val stats = RouteStatsCalculator.calculate(cleaned.cleanedPoints)
+        assertEquals(1000.0, stats.minElevationMeters ?: -1.0, 5.0)
+        assertEquals(1120.0, stats.maxElevationMeters ?: -1.0, 5.0)
+        assertTrue((stats.elevationGainMeters ?: 0.0) >= 110.0)
+    }
+
+    @Test
+    fun firstGpsPointAt100KmIsDiscarded() {
+        val points = mutableListOf(
+            // ~100 km al norte del inicio real
+            GpxPoint(41.3168, -3.7038, 650.0, 0L),
+        )
+        for (i in 0..6) {
+            points.add(GpxPoint(40.4168 + i * 0.001, -3.7038, 650.0 + i * 5.0, (i + 1) * 10_000L))
+        }
+        val cleaned = GpxCleaner.clean(points)
+        assertEquals(1, cleaned.report.gpsJumpsRemoved)
+        assertEquals(7, cleaned.cleanedPoints.size)
+        val stats = RouteStatsCalculator.calculate(cleaned.cleanedPoints)
+        assertTrue(stats.distanceMeters in 600.0..750.0)
     }
 
     @Test
@@ -209,5 +255,17 @@ class GpxEngineUnitTest {
         }
         val autoOpts = ExportOptions(duration = ExportDuration.AUTO_GPX)
         assertEquals(30, autoOpts.resolvedDurationSeconds(null))
+        assertEquals(FlyoverSpeed.X1, Video3DUiState().playbackSpeed)
+        assertEquals("0,5x", FlyoverSpeed.X0_5.label)
+        assertEquals(60, autoOpts.resolvedDurationSeconds(null, FlyoverSpeed.X0_5))
+        assertEquals(30, autoOpts.resolvedDurationSeconds(null, FlyoverSpeed.X1))
+        assertEquals(15, autoOpts.resolvedDurationSeconds(null, FlyoverSpeed.X2))
+        assertEquals(8, autoOpts.resolvedDurationSeconds(null, FlyoverSpeed.X4))
+        assertEquals(6_000, com.example.data.QualityPreset.MEDIUM.maxMapPoints)
+        assertEquals(12_000, com.example.data.QualityPreset.HIGH.maxMapPoints)
+        val mediumGpx = List(5_000) { i ->
+            GpxPoint(38.57 + i * 0.00001, -0.20 + i * 0.00001, 400.0 + (i % 50), 1_000_000L + i * 1000L)
+        }
+        assertEquals(5_000, GpxCleaner.simplifyForMap(mediumGpx, com.example.data.QualityPreset.MEDIUM.maxMapPoints).size)
     }
 }

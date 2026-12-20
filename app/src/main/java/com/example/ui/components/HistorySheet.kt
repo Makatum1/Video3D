@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,7 +31,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +73,8 @@ fun HistorySheet(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var pendingDelete by remember { mutableStateOf<ActivityEntity?>(null) }
+
     val filtered = if (searchQuery.isBlank()) {
         activities
     } else {
@@ -186,7 +194,7 @@ fun HistorySheet(
                                 }
                             }
                             IconButton(
-                                onClick = { onDeleteActivity(item.id) },
+                                onClick = { pendingDelete = item },
                                 modifier = Modifier.testTag("delete_activity_${item.id}"),
                             ) {
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Borrar actividad", tint = RoseError, modifier = Modifier.size(20.dp))
@@ -196,6 +204,42 @@ fun HistorySheet(
                 }
             }
         }
+    }
+
+    pendingDelete?.let { activity ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = NavyElevated,
+            title = {
+                Text("¿Borrar actividad?", color = IceWhite, style = MaterialTheme.typography.titleMedium)
+            },
+            text = {
+                Text(
+                    "Se borrará «${activity.name}» junto con su GPX original, fotos y audio asociados. Esta acción no se puede deshacer.",
+                    color = SlateMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        onDeleteActivity(activity.id)
+                    },
+                    modifier = Modifier.testTag("confirm_delete_activity_button"),
+                ) {
+                    Text("Borrar", color = RoseError)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDelete = null },
+                    modifier = Modifier.testTag("cancel_delete_activity_button"),
+                ) {
+                    Text("Cancelar", color = IceWhite)
+                }
+            },
+        )
     }
 }
 

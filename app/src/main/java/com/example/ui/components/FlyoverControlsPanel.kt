@@ -18,7 +18,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Assessment
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.MovieCreation
@@ -29,6 +31,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +43,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,10 +101,12 @@ fun FlyoverControlsPanel(
     onJumpForward: () -> Unit,
     onSelectSpeed: (FlyoverSpeed) -> Unit,
     hasAudio: Boolean = false,
+    exportedVideosCount: Int = 0,
     onToggleFollowCamera: () -> Unit,
     onOpenPhotos: () -> Unit,
     onOpenAudio: () -> Unit,
     onOpenExport: () -> Unit,
+    onOpenVideos: () -> Unit,
     onOpenSummary: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -226,7 +237,7 @@ fun FlyoverControlsPanel(
                 )
             }
 
-            // 5. Velocidades 1x–16x + accesos rápidos a Fotos, Música y Exportar
+            // 5. Velocidades 0,5x–16x + accesos rápidos a Fotos, Música y Exportar
             val pendingPhotos = photos.count { !it.isPlaced }
             Row(
                 modifier = Modifier
@@ -259,6 +270,13 @@ fun FlyoverControlsPanel(
                     accent = SolarOrange,
                     onClick = onOpenExport,
                     testTag = "open_export_button",
+                )
+                QuickActionChip(
+                    icon = Icons.Rounded.VideoLibrary,
+                    label = if (exportedVideosCount > 0) "Vídeos ($exportedVideosCount)" else "Vídeos",
+                    accent = MintOk,
+                    onClick = onOpenVideos,
+                    testTag = "open_videos_button",
                 )
                 FlyoverSpeed.entries.forEach { speed ->
                     val selected = speed == playbackSpeed
@@ -359,3 +377,89 @@ private fun CompactPillToggle(
         }
     }
 }
+
+/**
+ * Botón compacto de velocidad (0,5x, 1x, 2x, 4x, 8x, 16x) con menú desplegable
+ * que respeta tanto la vista previa como el vídeo MP4 exportado.
+ */
+@Composable
+fun SpeedSelectorButton(
+    selectedSpeed: FlyoverSpeed,
+    onSelectSpeed: (FlyoverSpeed) -> Unit,
+    enabled: Boolean = true,
+    testTag: String = "header_speed_button",
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val isDefault = selectedSpeed == FlyoverSpeed.X1
+    val accentColor = if (isDefault) CyanAccent else Color(0xFFFB923C)
+
+    Box(modifier = modifier) {
+        Surface(
+            color = accentColor.copy(alpha = if (enabled) 0.16f else 0.08f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, accentColor.copy(alpha = if (enabled) 0.65f else 0.25f)),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .heightIn(min = 36.dp)
+                .testTag(testTag)
+                .clickable(enabled = enabled) { expanded = true },
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = selectedSpeed.label,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    color = if (enabled) accentColor else SlateMuted,
+                    maxLines = 1,
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ArrowDropDown,
+                    contentDescription = "Cambiar velocidad del vídeo",
+                    tint = if (enabled) accentColor else SlateMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = NavyElevated,
+        ) {
+            FlyoverSpeed.entries.forEach { speed ->
+                val isSelected = speed == selectedSpeed
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (speed == FlyoverSpeed.X1) "${speed.label} (normal)" else speed.label,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) CyanAccent else IceWhite,
+                        )
+                    },
+                    leadingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = CyanAccent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        onSelectSpeed(speed)
+                    },
+                    modifier = Modifier.testTag("speed_menu_item_${speed.label}"),
+                )
+            }
+        }
+    }
+}
+

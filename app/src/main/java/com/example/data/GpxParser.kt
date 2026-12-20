@@ -13,13 +13,33 @@ import java.util.TimeZone
 data class RawGpxData(
     val name: String?,
     val points: List<GpxPoint>,
+    val segments: List<List<GpxPoint>> = emptyList(),
 )
 
 /**
  * Parser de archivos GPX basado en XmlPullParser (sin librerías externas).
- * Soporta puntos de track (<trkpt>) y de ruta (<rtept>), altitud (<ele>) y fecha ISO-8601 (<time>).
+ * Soporta puntos de track (<trkpt>) y de ruta (<rtept>), segmentos (<trkseg>),
+ * altitud (<ele>) y fecha ISO-8601 (<time>).
  */
 object GpxParser {
+
+    private val ISO_PATTERNS = listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+        "yyyy-MM-dd'T'HH:mm:ssZ",
+        "yyyy-MM-dd'T'HH:mm:ss",
+        "yyyy-MM-dd HH:mm:ss",
+    )
+
+    private val tzColonRegex = Regex("([+-]\\d{2}):(\\d{2})$")
+
+    private val isoFormatters: ThreadLocal<List<SimpleDateFormat>> = ThreadLocal.withInitial {
+        ISO_PATTERNS.map { pattern ->
+            SimpleDateFormat(pattern, Locale.US).apply {
+                isLenient = false
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+        }
+    }
 
     fun parse(inputStream: InputStream): RawGpxData {
         val factory = XmlPullParserFactory.newInstance().apply {
@@ -30,10 +50,17 @@ object GpxParser {
 
         var routeName: String? = null
         val trackPoints = mutableListOf<GpxPoint>()
+        val trackSegments = mutableListOf<List<GpxPoint>>()
+        val currentSegment = mutableListOf<GpxPoint>()
+        val unsegmentedTrackPoints = mutableListOf<GpxPoint>()
         val routeFallbackPoints = mutableListOf<GpxPoint>()
+        val formatters = isoFormatters.get() ?: emptyList()
 
+        var inMetadata = false
         var inTrack = false
         var inRoute = false
+        var inWaypoint = false
+        var inTrackSegment = false
         var inPoint = false
         var pointIsTrack = false
 
@@ -53,8 +80,17 @@ object GpxParser {
                     textBuffer.setLength(0)
 
                     when (tag) {
+                        "metadata" -> inMetadata = true
                         "trk" -> inTrack = true
                         "rte" -> inRoute = true
+                        "wpt" -> inWaypoint = true
+                        "trkseg" -> {
+                            if (currentSegment.isNotEmpty()) {
+                                trackSegments.add(currentSegment.toList())
+                                currentSegment.clear()
+                            }
+                            inTrackSegment = true
+                        }
                         "trkpt", "rtept" -> {
                             inPoint = true
                             pointIsTrack = (tag == "trkpt")
@@ -78,7 +114,8 @@ object GpxParser {
 
                     when (tag) {
                         "name" -> {
-                            if (!inPoint && routeName.isNullOrBlank() && text.isNotEmpty() && (inTrack || inRoute || routeName == null)) {
+                            // Ignorar <name> de waypoints (<wpt>) y de puntos individuales.
+                            if (!inPoint && !inWaypoint && routeName.isNullOrBlank() && text.isNotEmpty() && (inTrack || inRoute || inMetadata)) {
                                 routeName = text
                             }
                         }
@@ -91,7 +128,7 @@ object GpxParser {
 
                         "time" -> {
                             if (inPoint && text.isNotEmpty()) {
-                                currentTime = parseIsoTimestamp(text)
+                                currentTime = parseIsoTimestamp(text, formatters)
                             }
                         }
 
@@ -107,6 +144,11 @@ object GpxParser {
                                 )
                                 if (pointIsTrack) {
                                     trackPoints.add(point)
+                                    if (inTrackSegment) {
+                                        currentSegment.add(point)
+                                    } else {
+                                        unsegmentedTrackPoints.add(point)
+                                    }
                                 } else {
                                     routeFallbackPoints.add(point)
                                 }
@@ -118,8 +160,18 @@ object GpxParser {
                             currentTime = null
                         }
 
+                        "trkseg" -> {
+                            if (currentSegment.isNotEmpty()) {
+                                trackSegments.add(currentSegment.toList())
+                                currentSegment.clear()
+                            }
+                            inTrackSegment = false
+                        }
+
+                        "metadata" -> inMetadata = false
                         "trk" -> inTrack = false
                         "rte" -> inRoute = false
+                        "wpt" -> inWaypoint = false
                     }
 
                     currentTag = null
@@ -129,22 +181,34 @@ object GpxParser {
             eventType = parser.next()
         }
 
+        if (currentSegment.isNotEmpty()) {
+            trackSegments.add(currentSegment.toList())
+            currentSegment.clear()
+        }
+        if (unsegmentedTrackPoints.isNotEmpty()) {
+            trackSegments.add(unsegmentedTrackPoints.toList())
+        }
+
         val finalPoints = if (trackPoints.isNotEmpty()) trackPoints else routeFallbackPoints
-        return RawGpxData(name = routeName, points = finalPoints)
+        val finalSegments = when {
+            trackSegments.isNotEmpty() -> trackSegments
+            routeFallbackPoints.isNotEmpty() -> listOf(routeFallbackPoints.toList())
+            else -> emptyList()
+        }
+        return RawGpxData(name = routeName, points = finalPoints, segments = finalSegments)
     }
 
     /**
      * Convierte timestamps ISO-8601 comunes en archivos GPX (con o sin milisegundos y zona horaria).
-     * Compatible con Android API 24+.
+     * Reutiliza los [SimpleDateFormat] precreados por hilo.
      */
-    private fun parseIsoTimestamp(raw: String): Long? {
+    private fun parseIsoTimestamp(raw: String, formatters: List<SimpleDateFormat>): Long? {
         // Normaliza zonas tipo "+02:00" a "+0200" y recorta nanosegundos a milisegundos.
         var normalized = raw.trim()
         if (normalized.endsWith("Z", ignoreCase = true)) {
             normalized = normalized.dropLast(1) + "+0000"
         } else {
-            val tzRegex = Regex("([+-]\\d{2}):(\\d{2})$")
-            normalized = tzRegex.replace(normalized, "$1$2")
+            normalized = tzColonRegex.replace(normalized, "$1$2")
         }
 
         val dotIdx = normalized.indexOf('.')
@@ -157,19 +221,8 @@ object GpxParser {
             }
         }
 
-        val patterns = listOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
-            "yyyy-MM-dd'T'HH:mm:ssZ",
-            "yyyy-MM-dd'T'HH:mm:ss",
-            "yyyy-MM-dd HH:mm:ss",
-        )
-
-        for (pattern in patterns) {
+        for (sdf in formatters) {
             try {
-                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
-                    isLenient = false
-                    timeZone = TimeZone.getTimeZone("UTC")
-                }
                 val parsed = sdf.parse(normalized)
                 if (parsed != null) return parsed.time
             } catch (_: Exception) {

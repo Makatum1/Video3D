@@ -23,7 +23,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +50,7 @@ import com.example.data.ExportDuration
 import com.example.data.ExportOptions
 import com.example.data.ExportResolution
 import com.example.data.ExportStatus
+import com.example.data.FlyoverSpeed
 import com.example.data.ImportedRoute
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.CyanAccent
@@ -76,16 +79,21 @@ fun ExportSheet(
     outsideRoutePhotoCount: Int,
     audioTrack: AudioTrack?,
     hasMapSnapshotSupport: Boolean,
+    exportedVideosCount: Int = 0,
+    playbackSpeed: FlyoverSpeed = FlyoverSpeed.X1,
+    onSelectSpeed: (FlyoverSpeed) -> Unit = {},
     onUpdateOptions: (ExportOptions) -> Unit,
     onStartExport: () -> Unit,
     onCancelExport: () -> Unit,
     onSaveToGallery: () -> Unit,
     onShareVideo: () -> Unit,
+    onPreviewVideo: (String) -> Unit = {},
+    onOpenVideos: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isEncoding = status is ExportStatus.Encoding
-    val resolvedSec = options.resolvedDurationSeconds(route)
+    val resolvedSec = options.resolvedDurationSeconds(route, playbackSpeed)
     val (outW, outH) = options.outputDimensions()
 
     Surface(
@@ -106,11 +114,17 @@ fun ExportSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Exportar vídeo MP4", style = MaterialTheme.typography.titleLarge, color = IceWhite)
                     Text(
-                        "H.264 · ${outW}×${outH} · $resolvedSec s · 24 fps",
+                        "H.264 · ${outW}×${outH} · $resolvedSec s · ${playbackSpeed.label} · 30 fps",
                         style = MaterialTheme.typography.bodyMedium,
                         color = SlateMuted,
                     )
                 }
+                SpeedSelectorButton(
+                    selectedSpeed = playbackSpeed,
+                    onSelectSpeed = onSelectSpeed,
+                    enabled = !isEncoding,
+                    testTag = "export_speed_button",
+                )
                 IconButton(onClick = onClose, enabled = !isEncoding, modifier = Modifier.testTag("close_export_button")) {
                     Icon(Icons.Rounded.Close, contentDescription = "Cerrar exportación", tint = IceWhite)
                 }
@@ -147,7 +161,7 @@ fun ExportSheet(
                 onSelect = { idx -> onUpdateOptions(options.copy(aspectRatio = ExportAspectRatio.entries[idx])) },
             )
             OptionGroup(
-                title = "Duración (${if (options.duration == ExportDuration.AUTO_GPX) "calculada: $resolvedSec s" else "$resolvedSec s"})",
+                title = "Duración base (${resolvedSec} s a ${playbackSpeed.label})",
                 items = ExportDuration.entries.map { it.label to (options.duration == it) },
                 enabled = !isEncoding,
                 onSelect = { idx -> onUpdateOptions(options.copy(duration = ExportDuration.entries[idx])) },
@@ -267,6 +281,18 @@ fun ExportSheet(
                             if (status.savedToGallery) {
                                 Text("Guardado en Movies/Video3D.", style = MaterialTheme.typography.bodyMedium, color = MintOk)
                             }
+                            Button(
+                                onClick = { onPreviewVideo(status.filePath) },
+                                colors = ButtonDefaults.buttonColors(containerColor = MintOk, contentColor = DeepNavy),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("preview_exported_video_button"),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Ver vídeo", fontWeight = FontWeight.Bold)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 Button(
                                     onClick = onSaveToGallery,
@@ -322,6 +348,20 @@ fun ExportSheet(
                     ) {
                         Text("Reintentar exportación")
                     }
+                }
+            }
+
+            if (!isEncoding && exportedVideosCount > 0) {
+                OutlinedButton(
+                    onClick = onOpenVideos,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("export_open_videos_button"),
+                ) {
+                    Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = IceWhite, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Ver vídeos creados ($exportedVideosCount)", color = IceWhite)
                 }
             }
         }

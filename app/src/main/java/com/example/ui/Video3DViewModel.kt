@@ -5,6 +5,7 @@ import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ActiveSheet
@@ -12,6 +13,7 @@ import com.example.data.AudioTrack
 import com.example.data.AudioTrackManager
 import com.example.data.ExportOptions
 import com.example.data.ExportStatus
+import com.example.data.ExportedVideoItem
 import com.example.data.FlyoverSpeed
 import com.example.data.FlyoverTimeline
 import com.example.data.GpxCleaner
@@ -22,10 +24,12 @@ import com.example.data.MapStylePreset
 import com.example.data.MapboxConfig
 import com.example.data.PhotoExifManager
 import com.example.data.PhotoSource
+import com.example.data.PlaybackState
 import com.example.data.QualityPreset
 import com.example.data.RouteColorTheme
 import com.example.data.RoutePhoto
 import com.example.data.RouteStatsCalculator
+import com.example.data.SamplePuigCampana
 import com.example.data.Video3DUiState
 import com.example.data.VideoExporter
 import com.example.data.db.ActivityEntity
@@ -33,6 +37,7 @@ import com.example.data.db.Video3DRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +61,7 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
 
     private val repository = Video3DRepository(application)
     private var exportJob: Job? = null
+    private var snapshotTimeoutJob: Job? = null
     private var pendingExportSnapshot: Bitmap? = null
     private var waitingForSnapshot = false
 
@@ -71,6 +77,21 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
     )
     val uiState: StateFlow<Video3DUiState> = _uiState.asStateFlow()
 
+    private val _playbackState = MutableStateFlow(PlaybackState())
+    val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!repository.isSampleVideoSeeded()) {
+                if (VideoExporter.seedSampleVideo(application) != null) {
+                    repository.markSampleVideoSeeded()
+                }
+            }
+            VideoExporter.pruneOldExports(application, keepLast = 3)
+            refreshExportedVideosInternal()
+        }
+    }
+
     val hasValidMapboxToken: Boolean
         get() = MapboxConfig.hasValidToken()
 
@@ -84,6 +105,7 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(isImporting = true, importError = null, isPlaying = false) }
 
         viewModelScope.launch {
+            var rawGpxFile: File? = null
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val resolver = appContext.contentResolver
@@ -91,16 +113,17 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                     val activityId = UUID.randomUUID().toString()
 
                     // Conservar copia exacta e intacta del GPX original antes de parsear/limpiar.
-                    val rawGpxFile = File(repository.rawGpxDir, "$activityId.gpx")
+                    val gpxFile = File(repository.rawGpxDir, "$activityId.gpx")
+                    rawGpxFile = gpxFile
                     resolver.openInputStream(uri)?.use { stream ->
-                        FileOutputStream(rawGpxFile).use { out -> stream.copyTo(out) }
+                        FileOutputStream(gpxFile).use { out -> stream.copyTo(out) }
                     } ?: error("No se pudo abrir el archivo GPX.")
 
-                    if (!rawGpxFile.exists() || rawGpxFile.length() == 0L) {
+                    if (!gpxFile.exists() || gpxFile.length() == 0L) {
                         error("El archivo GPX está vacío.")
                     }
 
-                    val rawGpx = FileInputStream(rawGpxFile).use { GpxParser.parse(it) }
+                    val rawGpx = FileInputStream(gpxFile).use { GpxParser.parse(it) }
                     if (rawGpx.points.isEmpty()) error("El archivo GPX no contiene puntos de ruta válidos.")
 
                     val cleaned = GpxCleaner.clean(rawGpx.points)
@@ -127,7 +150,7 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                         maxLat = cleaned.cleanedPoints.maxOf { it.latitude },
                         minLon = cleaned.cleanedPoints.minOf { it.longitude },
                         maxLon = cleaned.cleanedPoints.maxOf { it.longitude },
-                        originalGpxPath = rawGpxFile.absolutePath,
+                        originalGpxPath = gpxFile.absolutePath,
                     )
                     repository.saveActivity(route)
                     route to FlyoverTimeline.build(route)
@@ -135,6 +158,8 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
             }
 
             result.onSuccess { (route, timeline) ->
+                deleteAudioFile(_uiState.value.audioTrack)
+                _playbackState.value = PlaybackState(progress = 0f, currentSample = timeline.sampleAt(0f))
                 _uiState.update {
                     it.copy(
                         route = route,
@@ -150,18 +175,47 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                         showCleaningDetails = false,
                         recenterNonce = it.recenterNonce + 1,
                         isPlaying = false,
-                        progress = 0f,
                         followCamera = true,
-                        currentSample = timeline.sampleAt(0f),
                         exportStatus = ExportStatus.Idle,
                         statusMessage = "GPX original guardado sin modificar.",
                     )
                 }
             }.onFailure { err ->
+                rawGpxFile?.let { file ->
+                    withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                }
                 _uiState.update {
                     it.copy(isImporting = false, importError = err.message ?: "Error al procesar el archivo GPX.")
                 }
             }
+        }
+    }
+
+    fun openSamplePuigCampanaRoute() {
+        val preset = _uiState.value.qualityPreset
+        val route = SamplePuigCampana.buildSampleRoute(preset)
+        val timeline = FlyoverTimeline.build(route)
+        deleteAudioFile(_uiState.value.audioTrack)
+        _playbackState.value = PlaybackState(progress = 0f, currentSample = timeline.sampleAt(0f))
+        _uiState.update {
+            it.copy(
+                route = route,
+                timeline = timeline,
+                photos = emptyList(),
+                activePhotoCards = emptyList(),
+                selectedPhotoIdForManualEdit = null,
+                audioTrack = null,
+                isImporting = false,
+                importError = null,
+                mapStatus = resolveInitialMapStatus(),
+                activeSheet = ActiveSheet.NONE,
+                showCleaningDetails = false,
+                recenterNonce = it.recenterNonce + 1,
+                isPlaying = false,
+                followCamera = true,
+                exportStatus = ExportStatus.Idle,
+                statusMessage = "Ruta aproximada del Puig Campana (puedes importar el GPX exacto de Wikiloc).",
+            )
         }
     }
 
@@ -172,8 +226,10 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             val (route, photos) = loaded
+            deleteAudioFile(_uiState.value.audioTrack)
             val timeline = FlyoverTimeline.build(route)
-            val durationMs = _uiState.value.exportOptions.resolvedDurationSeconds(route) * 1000L
+            val durationMs = _uiState.value.exportOptions.resolvedDurationSeconds(route, _uiState.value.playbackSpeed) * 1000L
+            _playbackState.value = PlaybackState(progress = 0f, currentSample = timeline.sampleAt(0f))
             _uiState.update {
                 it.copy(
                     route = route,
@@ -185,10 +241,8 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                     mapStatus = resolveInitialMapStatus(),
                     activeSheet = ActiveSheet.NONE,
                     isPlaying = false,
-                    progress = 0f,
                     followCamera = true,
                     recenterNonce = it.recenterNonce + 1,
-                    currentSample = timeline.sampleAt(0f),
                     exportStatus = ExportStatus.Idle,
                 )
             }
@@ -197,7 +251,14 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteSavedActivity(activityId: String) {
         viewModelScope.launch {
+            val isActiveRoute = _uiState.value.route?.activityId == activityId
+            if (isActiveRoute) {
+                deleteAudioFile(_uiState.value.audioTrack)
+            }
             repository.deleteActivity(activityId)
+            if (isActiveRoute) {
+                _playbackState.value = PlaybackState()
+            }
             _uiState.update { state ->
                 if (state.route?.activityId == activityId) {
                     state.copy(
@@ -208,13 +269,34 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                         selectedPhotoIdForManualEdit = null,
                         audioTrack = null,
                         isPlaying = false,
-                        progress = 0f,
-                        currentSample = null,
                     )
                 } else {
                     state
                 }
             }
+        }
+    }
+
+    /** Vuelve a la pantalla principal cerrando la ruta activa sin salir de la aplicación. */
+    fun returnToHome() {
+        exportJob?.cancel()
+        exportJob = null
+        waitingForSnapshot = false
+        snapshotTimeoutJob?.cancel()
+        snapshotTimeoutJob = null
+        _playbackState.value = PlaybackState()
+        _uiState.update { state ->
+            state.copy(
+                route = null,
+                timeline = null,
+                photos = emptyList(),
+                activePhotoCards = emptyList(),
+                selectedPhotoIdForManualEdit = null,
+                audioTrack = null,
+                isPlaying = false,
+                activeSheet = ActiveSheet.NONE,
+                exportStatus = ExportStatus.Idle,
+            )
         }
     }
 
@@ -239,19 +321,28 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
             if (result.photos.isNotEmpty()) {
                 repository.savePhotos(route.activityId, result.photos)
             }
+            val firstNeedingPlacement = result.photos.firstOrNull { !it.isPlaced || it.isOutsideRoute }
             val summary = buildString {
-                append("${result.photos.size} foto(s) · GPS: ${result.matchedByGps}, Hora: ${result.matchedByTime}")
-                if (result.pendingManual > 0) append(", Pendientes: ${result.pendingManual}")
-                if (result.outsideRouteWarnings > 0) append(", Fuera de ruta: ${result.outsideRouteWarnings}")
+                if (firstNeedingPlacement != null) {
+                    if (!firstNeedingPlacement.isPlaced) {
+                        append("Sin ubicación exacta: elige en el mapa dónde va «${firstNeedingPlacement.label}».")
+                    } else {
+                        append("Foto fuera de ruta: confirma o ajusta dónde va «${firstNeedingPlacement.label}».")
+                    }
+                } else {
+                    append("${result.photos.size} foto(s) ubicada(s) · GPS: ${result.matchedByGps}, Hora: ${result.matchedByTime}")
+                    if (result.assumedTimeZoneWarnings > 0) append(", TZ asumida: ${result.assumedTimeZoneWarnings}")
+                }
             }
-            val durationMs = state.exportOptions.resolvedDurationSeconds(route) * 1000L
+            val durationMs = state.exportOptions.resolvedDurationSeconds(route, state.playbackSpeed) * 1000L
             _uiState.update { cur ->
                 val merged = (cur.photos + result.photos).sortedWith(
                     compareBy<RoutePhoto> { it.routeProgress ?: Float.MAX_VALUE }.thenBy { it.label },
                 )
                 cur.copy(
                     photos = merged,
-                    activePhotoCards = findActivePhotos(merged, cur.progress, cur.audioTrack, durationMs),
+                    selectedPhotoIdForManualEdit = firstNeedingPlacement?.id ?: cur.selectedPhotoIdForManualEdit,
+                    activePhotoCards = findActivePhotos(merged, _playbackState.value.progress, cur.audioTrack, durationMs),
                     isImportingPhotos = false,
                     statusMessage = summary,
                 )
@@ -266,7 +357,7 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
     fun saveManualPhotoPlacement(photoId: String, progress: Float) {
         val clamped = progress.coerceIn(0f, 1f)
         val state = _uiState.value
-        val durationMs = state.exportOptions.resolvedDurationSeconds(state.route) * 1000L
+        val durationMs = state.exportOptions.resolvedDurationSeconds(state.route, state.playbackSpeed) * 1000L
         _uiState.update { cur ->
             val updated = cur.photos.map {
                 if (it.id == photoId) {
@@ -280,11 +371,16 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                     it
                 }
             }.sortedWith(compareBy<RoutePhoto> { it.routeProgress ?: Float.MAX_VALUE }.thenBy { it.label })
+            val nextPending = updated.firstOrNull { !it.isPlaced }
             cur.copy(
                 photos = updated,
-                selectedPhotoIdForManualEdit = null,
-                activePhotoCards = findActivePhotos(updated, cur.progress, cur.audioTrack, durationMs),
-                statusMessage = "Ubicación manual guardada (override sobre EXIF).",
+                selectedPhotoIdForManualEdit = nextPending?.id,
+                activePhotoCards = findActivePhotos(updated, _playbackState.value.progress, cur.audioTrack, durationMs),
+                statusMessage = if (nextPending != null) {
+                    "Ubicación guardada. Ahora elige dónde va «${nextPending.label}»."
+                } else {
+                    "Ubicación de la foto guardada en la ruta."
+                },
             )
         }
         viewModelScope.launch {
@@ -305,7 +401,7 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
     fun deletePhoto(photo: RoutePhoto) {
         val state = _uiState.value
         val activityId = state.route?.activityId ?: return
-        val durationMs = state.exportOptions.resolvedDurationSeconds(state.route) * 1000L
+        val durationMs = state.exportOptions.resolvedDurationSeconds(state.route, state.playbackSpeed) * 1000L
         viewModelScope.launch {
             repository.deletePhoto(activityId, photo)
             _uiState.update { cur ->
@@ -313,7 +409,7 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                 cur.copy(
                     photos = remaining,
                     selectedPhotoIdForManualEdit = if (cur.selectedPhotoIdForManualEdit == photo.id) null else cur.selectedPhotoIdForManualEdit,
-                    activePhotoCards = findActivePhotos(remaining, cur.progress, cur.audioTrack, durationMs),
+                    activePhotoCards = findActivePhotos(remaining, _playbackState.value.progress, cur.audioTrack, durationMs),
                 )
             }
         }
@@ -334,12 +430,12 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
             res.onSuccess { track ->
                 // Limpiar canción anterior si existía
                 _uiState.value.audioTrack?.let { old -> runCatching { File(old.filePath).delete() } }
-                val durationMs = _uiState.value.exportOptions.resolvedDurationSeconds(route) * 1000L
+                val durationMs = _uiState.value.exportOptions.resolvedDurationSeconds(route, _uiState.value.playbackSpeed) * 1000L
                 _uiState.update { cur ->
                     cur.copy(
                         audioTrack = track,
                         isAnalyzingAudio = false,
-                        activePhotoCards = findActivePhotos(cur.photos, cur.progress, track, durationMs),
+                        activePhotoCards = findActivePhotos(cur.photos, _playbackState.value.progress, track, durationMs),
                         statusMessage = "Canción cargada (${track.beatTimestampsMs.size} beats detectados).",
                     )
                 }
@@ -355,25 +451,34 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateAudioTrack(track: AudioTrack) {
-        val durationMs = _uiState.value.exportOptions.resolvedDurationSeconds(_uiState.value.route) * 1000L
+        val state = _uiState.value
+        val durationMs = state.exportOptions.resolvedDurationSeconds(state.route, state.playbackSpeed) * 1000L
         _uiState.update { cur ->
             cur.copy(
                 audioTrack = track,
-                activePhotoCards = findActivePhotos(cur.photos, cur.progress, track, durationMs),
+                activePhotoCards = findActivePhotos(cur.photos, _playbackState.value.progress, track, durationMs),
             )
         }
     }
 
     fun removeAudio() {
         val old = _uiState.value.audioTrack ?: return
-        runCatching { File(old.filePath).delete() }
-        val durationMs = _uiState.value.exportOptions.resolvedDurationSeconds(_uiState.value.route) * 1000L
+        deleteAudioFile(old)
+        val state = _uiState.value
+        val durationMs = state.exportOptions.resolvedDurationSeconds(state.route, state.playbackSpeed) * 1000L
         _uiState.update { cur ->
             cur.copy(
                 audioTrack = null,
-                activePhotoCards = findActivePhotos(cur.photos, cur.progress, null, durationMs),
+                activePhotoCards = findActivePhotos(cur.photos, _playbackState.value.progress, null, durationMs),
                 statusMessage = "Canción eliminada.",
             )
+        }
+    }
+
+    private fun deleteAudioFile(track: AudioTrack?) {
+        val path = track?.filePath ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { File(path).delete() }
         }
     }
 
@@ -395,6 +500,14 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
             state.exportOptions.useMapSnapshotBackground
         if (canSnapshot) {
             waitingForSnapshot = true
+            snapshotTimeoutJob?.cancel()
+            snapshotTimeoutJob = viewModelScope.launch {
+                delay(SNAPSHOT_TIMEOUT_MS)
+                if (waitingForSnapshot) {
+                    Log.w(TAG, "Timeout esperando snapshot del mapa (${SNAPSHOT_TIMEOUT_MS}ms); continuando sin fondo.")
+                    onMapSnapshotCaptured(null)
+                }
+            }
             _uiState.update { it.copy(exportStatus = ExportStatus.Encoding(0.01f, "Capturando mapa satélite…")) }
             onNeedMapSnapshot()
         } else {
@@ -408,6 +521,8 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         waitingForSnapshot = false
+        snapshotTimeoutJob?.cancel()
+        snapshotTimeoutJob = null
         pendingExportSnapshot?.recycle()
         pendingExportSnapshot = snapshot
         runExportJob(snapshot)
@@ -433,6 +548,8 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                     colorTheme = state.routeColorTheme,
                     qualityPreset = state.qualityPreset,
                     backgroundSnapshot = snapshot,
+                    playbackSpeed = state.playbackSpeed,
+                    mapStyle = state.mapStyle,
                     onProgress = { pct, msg ->
                         _uiState.update { it.copy(exportStatus = ExportStatus.Encoding(pct, msg)) }
                     },
@@ -453,6 +570,7 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                         statusMessage = note ?: it.statusMessage,
                     )
                 }
+                refreshExportedVideos()
             } catch (_: CancellationException) {
                 _uiState.update { it.copy(exportStatus = ExportStatus.Idle, statusMessage = "Exportación cancelada.") }
             } catch (err: Throwable) {
@@ -475,6 +593,8 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
 
     fun cancelExport() {
         waitingForSnapshot = false
+        snapshotTimeoutJob?.cancel()
+        snapshotTimeoutJob = null
         exportJob?.cancel()
         exportJob = null
         _uiState.update { it.copy(exportStatus = ExportStatus.Idle) }
@@ -482,12 +602,79 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveExportedVideoToGallery() {
         val success = _uiState.value.exportStatus as? ExportStatus.Success ?: return
+        saveVideoFileToGallery(File(success.filePath))
+    }
+
+    fun shareExportedVideo() {
+        val success = _uiState.value.exportStatus as? ExportStatus.Success ?: return
+        shareVideoFile(File(success.filePath))
+    }
+
+    // --- Vídeos creados y reproductor ---
+
+    fun refreshExportedVideos() {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshExportedVideosInternal()
+        }
+    }
+
+    private suspend fun refreshExportedVideosInternal() {
+        val savedNames = repository.loadSavedGalleryNames()
+        val list = VideoExporter.listExportedVideos(getApplication(), savedNames)
+        _uiState.update { cur ->
+            val updatedPreview = cur.previewVideo?.let { prev ->
+                list.firstOrNull { it.filePath == prev.filePath }
+            }
+            cur.copy(exportedVideos = list, previewVideo = updatedPreview)
+        }
+    }
+
+    fun openVideoPreview(video: ExportedVideoItem) {
+        _uiState.update { it.copy(isPlaying = false, previewVideo = video) }
+    }
+
+    fun openExportedVideoByPath(filePath: String) {
+        val existing = _uiState.value.exportedVideos.firstOrNull { it.filePath == filePath }
+        if (existing != null) {
+            openVideoPreview(existing)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshExportedVideosInternal()
+            val found = _uiState.value.exportedVideos.firstOrNull { it.filePath == filePath }
+            if (found != null) {
+                _uiState.update { it.copy(isPlaying = false, previewVideo = found) }
+            }
+        }
+    }
+
+    fun closeVideoPreview() {
+        _uiState.update { it.copy(previewVideo = null) }
+    }
+
+    fun saveVideoToGallery(video: ExportedVideoItem) {
+        saveVideoFileToGallery(File(video.filePath))
+    }
+
+    private fun saveVideoFileToGallery(file: File) {
         viewModelScope.launch {
-            val saved = VideoExporter.saveToGallery(getApplication(), File(success.filePath))
+            val saved = VideoExporter.saveToGallery(getApplication(), file)
             if (saved) {
-                _uiState.update {
-                    it.copy(
-                        exportStatus = success.copy(savedToGallery = true),
+                repository.markSavedToGallery(file.name)
+                _uiState.update { cur ->
+                    val updatedExport = (cur.exportStatus as? ExportStatus.Success)?.let { success ->
+                        if (success.filePath == file.absolutePath) success.copy(savedToGallery = true) else success
+                    } ?: cur.exportStatus
+                    val updatedVideos = cur.exportedVideos.map {
+                        if (it.filePath == file.absolutePath) it.copy(savedToGallery = true) else it
+                    }
+                    val updatedPreview = cur.previewVideo?.let {
+                        if (it.filePath == file.absolutePath) it.copy(savedToGallery = true) else it
+                    }
+                    cur.copy(
+                        exportStatus = updatedExport,
+                        exportedVideos = updatedVideos,
+                        previewVideo = updatedPreview,
                         statusMessage = "Vídeo guardado en Movies/Video3D.",
                     )
                 }
@@ -497,12 +684,34 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun shareExportedVideo() {
-        val success = _uiState.value.exportStatus as? ExportStatus.Success ?: return
+    fun shareVideoItem(video: ExportedVideoItem) {
+        shareVideoFile(File(video.filePath))
+    }
+
+    private fun shareVideoFile(file: File) {
         runCatching {
-            VideoExporter.shareVideo(getApplication(), File(success.filePath))
+            VideoExporter.shareVideo(getApplication(), file)
         }.onFailure {
             _uiState.update { it.copy(statusMessage = "No se pudo abrir la hoja de compartir.") }
+        }
+    }
+
+    fun deleteExportedVideo(video: ExportedVideoItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val deleted = VideoExporter.deleteExportedVideo(File(video.filePath))
+            if (deleted) {
+                _uiState.update { cur ->
+                    val clearExport = (cur.exportStatus as? ExportStatus.Success)?.filePath == video.filePath
+                    cur.copy(
+                        exportStatus = if (clearExport) ExportStatus.Idle else cur.exportStatus,
+                        previewVideo = if (cur.previewVideo?.filePath == video.filePath) null else cur.previewVideo,
+                        statusMessage = "Vídeo eliminado.",
+                    )
+                }
+                refreshExportedVideosInternal()
+            } else {
+                _uiState.update { it.copy(statusMessage = "No se pudo borrar el vídeo.") }
+            }
         }
     }
 
@@ -528,30 +737,39 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
 
     fun importBackupFromUri(uri: Uri) {
         viewModelScope.launch {
-            val count = runCatching {
+            val importResult = runCatching {
                 getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
                     repository.importBackupJson(input)
-                } ?: 0
+                } ?: error("No se pudo abrir el archivo de copia.")
             }.getOrElse {
                 _uiState.update { s -> s.copy(statusMessage = "Error al restaurar copia: ${it.message}") }
                 return@launch
             }
-            _uiState.update { it.copy(statusMessage = "Restauradas $count rutas desde la copia JSON.") }
+            val msg = if (importResult.skippedDuplicates > 0) {
+                "Restauradas ${importResult.importedCount} rutas (${importResult.skippedDuplicates} duplicadas omitidas)."
+            } else {
+                "Restauradas ${importResult.importedCount} rutas desde la copia JSON."
+            }
+            _uiState.update { it.copy(statusMessage = msg) }
         }
     }
 
     fun selectQuality(preset: QualityPreset) {
         repository.saveQualityPreset(preset)
+        val curProgress = _playbackState.value.progress
         _uiState.update { state ->
             val updatedRoute = state.route?.let { current ->
                 current.copy(mapPoints = GpxCleaner.simplifyForMap(current.cleanedPoints, preset.maxMapPoints))
             }
             val updatedTimeline = updatedRoute?.let { FlyoverTimeline.build(it) }
+            _playbackState.value = PlaybackState(
+                progress = curProgress,
+                currentSample = updatedTimeline?.sampleAt(curProgress),
+            )
             state.copy(
                 qualityPreset = preset,
                 route = updatedRoute,
                 timeline = updatedTimeline,
-                currentSample = updatedTimeline?.sampleAt(state.progress),
             )
         }
     }
@@ -574,13 +792,16 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
             if (state.isPlaying) {
                 state.copy(isPlaying = false)
             } else {
-                val restartProgress = if (state.progress >= 0.999f) 0f else state.progress
-                val durationMs = state.exportOptions.resolvedDurationSeconds(state.route) * 1000L
+                val curProgress = _playbackState.value.progress
+                val restartProgress = if (curProgress >= 0.999f) 0f else curProgress
+                val durationMs = state.exportOptions.resolvedDurationSeconds(state.route, state.playbackSpeed) * 1000L
+                _playbackState.value = PlaybackState(
+                    progress = restartProgress,
+                    currentSample = timeline.sampleAt(restartProgress),
+                )
                 state.copy(
                     isPlaying = true,
-                    progress = restartProgress,
                     followCamera = true,
-                    currentSample = timeline.sampleAt(restartProgress),
                     activePhotoCards = findActivePhotos(state.photos, restartProgress, state.audioTrack, durationMs),
                 )
             }
@@ -588,23 +809,31 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setPlaybackSpeed(speed: FlyoverSpeed) {
-        _uiState.update { it.copy(playbackSpeed = speed) }
-    }
-
-    fun seekTo(rawProgress: Float) {
         _uiState.update { state ->
-            val timeline = state.timeline ?: return@update state
-            val clamped = rawProgress.coerceIn(0f, 1f)
-            val durationMs = state.exportOptions.resolvedDurationSeconds(state.route) * 1000L
+            val durationMs = state.exportOptions.resolvedDurationSeconds(state.route, speed) * 1000L
             state.copy(
-                progress = clamped,
-                currentSample = timeline.sampleAt(clamped),
-                activePhotoCards = findActivePhotos(state.photos, clamped, state.audioTrack, durationMs),
+                playbackSpeed = speed,
+                activePhotoCards = findActivePhotos(state.photos, _playbackState.value.progress, state.audioTrack, durationMs),
             )
         }
     }
 
-    fun jumpByFraction(delta: Float) = seekTo(_uiState.value.progress + delta)
+    fun seekTo(rawProgress: Float) {
+        val state = _uiState.value
+        val timeline = state.timeline ?: return
+        val clamped = rawProgress.coerceIn(0f, 1f)
+        val durationMs = state.exportOptions.resolvedDurationSeconds(state.route, state.playbackSpeed) * 1000L
+        _playbackState.value = PlaybackState(
+            progress = clamped,
+            currentSample = timeline.sampleAt(clamped),
+        )
+        val newActive = findActivePhotos(state.photos, clamped, state.audioTrack, durationMs)
+        if (!samePhotoIds(newActive, state.activePhotoCards)) {
+            _uiState.update { it.copy(activePhotoCards = newActive) }
+        }
+    }
+
+    fun jumpByFraction(delta: Float) = seekTo(_playbackState.value.progress + delta)
 
     fun toggleFollowCamera() {
         _uiState.update { it.copy(followCamera = !it.followCamera) }
@@ -615,20 +844,39 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun advanceFrame(deltaSeconds: Float) {
-        _uiState.update { state ->
-            if (!state.isPlaying) return@update state
-            val timeline = state.timeline ?: return@update state.copy(isPlaying = false)
-            val safeDelta = deltaSeconds.coerceIn(0f, 0.25f)
-            val durationSec = state.exportOptions.resolvedDurationSeconds(state.route).toFloat().coerceAtLeast(15f)
-            val nextProgress = (state.progress + (safeDelta * state.playbackSpeed.multiplier) / durationSec)
-                .coerceIn(0f, 1f)
-            state.copy(
-                progress = nextProgress,
-                isPlaying = nextProgress < 1f,
-                currentSample = timeline.sampleAt(nextProgress),
-                activePhotoCards = findActivePhotos(state.photos, nextProgress, state.audioTrack, (durationSec * 1000f).toLong()),
-            )
+        val state = _uiState.value
+        if (!state.isPlaying) return
+        val timeline = state.timeline ?: run {
+            _uiState.update { it.copy(isPlaying = false) }
+            return
         }
+        val safeDelta = deltaSeconds.coerceIn(0f, 0.25f)
+        val durationSec = state.exportOptions.resolvedDurationSeconds(state.route, state.playbackSpeed).toFloat().coerceAtLeast(1f)
+        val nextProgress = (_playbackState.value.progress + safeDelta / durationSec)
+            .coerceIn(0f, 1f)
+        _playbackState.value = PlaybackState(
+            progress = nextProgress,
+            currentSample = timeline.sampleAt(nextProgress),
+        )
+        val shouldStop = nextProgress >= 1f
+        val newActive = findActivePhotos(state.photos, nextProgress, state.audioTrack, (durationSec * 1000f).toLong())
+        val activeChanged = !samePhotoIds(newActive, state.activePhotoCards)
+        if (shouldStop || activeChanged) {
+            _uiState.update { cur ->
+                cur.copy(
+                    isPlaying = if (shouldStop) false else cur.isPlaying,
+                    activePhotoCards = if (activeChanged) newActive else cur.activePhotoCards,
+                )
+            }
+        }
+    }
+
+    private fun samePhotoIds(a: List<RoutePhoto>, b: List<RoutePhoto>): Boolean {
+        if (a.size != b.size) return false
+        for (i in a.indices) {
+            if (a[i].id != b[i].id) return false
+        }
+        return true
     }
 
     fun onMapStatusChanged(status: MapEngineStatus) {
@@ -636,6 +884,9 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openSheet(sheet: ActiveSheet) {
+        if (sheet == ActiveSheet.VIDEOS) {
+            refreshExportedVideos()
+        }
         _uiState.update {
             it.copy(
                 activeSheet = sheet,
@@ -716,6 +967,8 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
     }
 
     companion object {
-        private const val PHOTO_TRIGGER_WINDOW = 0.052f
+        private const val TAG = "Video3DViewModel"
+        private const val PHOTO_TRIGGER_WINDOW = 0.055f
+        const val SNAPSHOT_TIMEOUT_MS = 5_000L
     }
 }

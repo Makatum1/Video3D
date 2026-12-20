@@ -20,7 +20,6 @@ import kotlin.math.sqrt
  */
 object AudioTrackManager {
     private const val WAVEFORM_BUCKETS = 96
-    private const val MAX_ANALYSIS_MS = 180_000L // Analiza hasta los primeros 3 min para mantener rapidez.
 
     fun importAudio(
         context: Context,
@@ -72,16 +71,19 @@ object AudioTrackManager {
             beatTimestampsMs = analysis.beatsMs,
             trimStartMs = 0L,
             trimEndMs = durationMs,
+            hasRealAnalysis = analysis.hasRealAnalysis,
         )
     }
 
     /**
-     * Calcula la ganancia instantánea (0f..1f) teniendo en cuenta fade in, fade out y volumen.
+     * Calcula la ganancia instantánea (0f..1f) teniendo en cuenta offsetMs, fade in, fade out y volumen.
      */
     fun computeGainAt(track: AudioTrack, videoTimeMs: Long, videoTotalMs: Long): Float {
         val base = track.volume.coerceIn(0f, 1f)
-        val fadeInFactor = if (track.fadeInMs > 0L && videoTimeMs < track.fadeInMs) {
-            (videoTimeMs.toFloat() / track.fadeInMs.toFloat()).coerceIn(0f, 1f)
+        val musicTimeMs = videoTimeMs - track.offsetMs
+        if (musicTimeMs < 0L) return 0f
+        val fadeInFactor = if (track.fadeInMs > 0L && musicTimeMs < track.fadeInMs) {
+            (musicTimeMs.toFloat() / track.fadeInMs.toFloat()).coerceIn(0f, 1f)
         } else 1f
         val remaining = (videoTotalMs - videoTimeMs).coerceAtLeast(0L)
         val fadeOutFactor = if (track.fadeOutMs > 0L && remaining < track.fadeOutMs) {
@@ -128,14 +130,17 @@ object AudioTrackManager {
         return (bestVideoMs.toFloat() / videoTotalMs.toFloat()).coerceIn(0f, 1f)
     }
 
-    data class AudioAnalysis(val peaks: List<Float>, val beatsMs: List<Long>)
+    data class AudioAnalysis(
+        val peaks: List<Float>,
+        val beatsMs: List<Long>,
+        val hasRealAnalysis: Boolean = true,
+    )
 
     private fun analyzeWaveformAndBeats(filePath: String, durationMs: Long): AudioAnalysis {
         val buckets = DoubleArray(WAVEFORM_BUCKETS)
         val bucketCounts = IntArray(WAVEFORM_BUCKETS)
         val energyFrames = mutableListOf<Pair<Long, Double>>()
         val safeDuration = durationMs.coerceAtLeast(1L)
-        val maxAnalyzeUs = minOf(durationMs, MAX_ANALYSIS_MS) * 1000L
 
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
@@ -143,11 +148,11 @@ object AudioTrackManager {
             extractor.setDataSource(filePath)
             val audioTrackIdx = (0 until extractor.trackCount).firstOrNull { idx ->
                 extractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: return fallbackAnalysis(durationMs)
+            } ?: return fallbackAnalysis()
 
             extractor.selectTrack(audioTrackIdx)
             val format = extractor.getTrackFormat(audioTrackIdx)
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: return fallbackAnalysis(durationMs)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return fallbackAnalysis()
             val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
 
             decoder = MediaCodec.createDecoderByType(mime).apply {
@@ -167,7 +172,7 @@ object AudioTrackManager {
                         if (buf != null) {
                             val size = extractor.readSampleData(buf, 0)
                             val ptsUs = extractor.sampleTime
-                            if (size < 0 || ptsUs > maxAnalyzeUs) {
+                            if (size < 0) {
                                 decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 sawInputEos = true
                             } else {
@@ -221,9 +226,9 @@ object AudioTrackManager {
 
             // Detección básica de beats por picos de energía sobre media móvil local
             val beats = detectBeats(energyFrames, sampleRate)
-            return AudioAnalysis(peaks = peaks, beatsMs = beats)
+            return AudioAnalysis(peaks = peaks, beatsMs = beats, hasRealAnalysis = true)
         } catch (_: Exception) {
-            return fallbackAnalysis(durationMs)
+            return fallbackAnalysis()
         } finally {
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
@@ -251,19 +256,9 @@ object AudioTrackManager {
         return beats
     }
 
-    private fun fallbackAnalysis(durationMs: Long): AudioAnalysis {
-        // Si el códec no permite decodificar PCM para análisis, devolvemos una envolvente neutra
-        val peaks = List(WAVEFORM_BUCKETS) { idx ->
-            val v = 0.3f + 0.35f * abs(kotlin.math.sin(idx * 0.27)).toFloat()
-            v.coerceIn(0.12f, 0.85f)
-        }
-        val approxBeats = mutableListOf<Long>()
-        var t = 500L
-        while (t < durationMs && approxBeats.size < 120) {
-            approxBeats.add(t)
-            t += 550L
-        }
-        return AudioAnalysis(peaks = peaks, beatsMs = approxBeats)
+    private fun fallbackAnalysis(): AudioAnalysis {
+        // Sin códec disponible para PCM real, no inventamos forma de onda ni beats.
+        return AudioAnalysis(peaks = emptyList(), beatsMs = emptyList(), hasRealAnalysis = false)
     }
 
     private fun queryDisplayName(context: Context, uri: Uri): String? {
