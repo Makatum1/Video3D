@@ -26,11 +26,29 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystoreProp =
+        providers.gradleProperty("TRAVEL_CASH_STORE_FILE").orNull
+          ?: System.getenv("KEYSTORE_PATH")
+      val keystorePath = if (keystoreProp != null) {
+        val f = file(keystoreProp)
+        if (!f.exists() && keystoreProp.contains("Aplicacion/")) {
+          keystoreProp.replace("Aplicacion/", "Aplicaciones/")
+        } else {
+          keystoreProp
+        }
+      } else {
+        "${rootDir}/my-upload-key.jks"
+      }
       storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      storePassword =
+        providers.gradleProperty("TRAVEL_CASH_STORE_PASSWORD").orNull
+          ?: System.getenv("STORE_PASSWORD")
+      keyAlias =
+        providers.gradleProperty("TRAVEL_CASH_KEY_ALIAS").orNull
+          ?: "upload"
+      keyPassword =
+        providers.gradleProperty("TRAVEL_CASH_KEY_PASSWORD").orNull
+          ?: System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -80,6 +98,73 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+val copyVideo3DReleaseApk =
+  tasks.register("copyVideo3DReleaseApk") {
+    notCompatibleWithConfigurationCache("Copies release APK to fixed destination path")
+    dependsOn("packageRelease")
+    doLast {
+      val sourceApk = layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile
+      val targetApk = layout.buildDirectory.file("outputs/apk/release/Video3D.apk").get().asFile
+      if (sourceApk.exists()) {
+        targetApk.parentFile?.mkdirs()
+        sourceApk.copyTo(targetApk, overwrite = true)
+
+        val defaultCustomDirStr =
+          providers.gradleProperty("VIDEO3D_CUSTOM_APK_DIR").orNull
+            ?: "C:/Users/perez/Desktop/basura/Aplicaciones/Video3D"
+        try {
+          val customDir = file(defaultCustomDirStr)
+          customDir.mkdirs()
+          val customApk = file("${customDir.absolutePath}/Video3D.apk")
+          sourceApk.copyTo(customApk, overwrite = true)
+          logger.lifecycle("Video3D.apk guardado y sobreescrito con éxito en: ${customApk.absolutePath}")
+        } catch (e: Exception) {
+          logger.warn("No se pudo copiar el APK al directorio personalizado: ${e.message}")
+        }
+      }
+    }
+  }
+
+val bundleVideo3DProjectZip =
+  tasks.register<Zip>("bundleVideo3DProjectZip") {
+    notCompatibleWithConfigurationCache("Zips project source code for Android Studio")
+    archiveFileName.set("Video3D.zip")
+    val defaultCustomDirStr =
+      providers.gradleProperty("VIDEO3D_CUSTOM_APK_DIR").orNull
+        ?: "C:/Users/perez/Desktop/basura/Aplicaciones/Video3D"
+    destinationDirectory.set(file(defaultCustomDirStr))
+
+    from(rootDir) {
+      exclude("**/build/**")
+      exclude("**/.gradle/**")
+      exclude("**/.idea/**")
+      exclude("**/.git/**")
+      exclude("**/.antigravity/**")
+      exclude("**/.aistudio/**")
+      exclude("**/.vscode/**")
+      exclude("**/.kotlin/**")
+      exclude("**/.env")
+      exclude("**/.env.*")
+      exclude("**/local.properties")
+      exclude("**/*.jks")
+      exclude("**/*.keystore")
+      exclude("**/*.p12")
+      exclude("**/*.pfx")
+      exclude("**/*.apk")
+      exclude("**/*.aab")
+      exclude("**/*.zip")
+    }
+
+    doLast {
+      val zipFile = archiveFile.get().asFile
+      logger.lifecycle("Video3D.zip guardado y sobreescrito con éxito en: ${zipFile.absolutePath}")
+    }
+  }
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+  finalizedBy(copyVideo3DReleaseApk, bundleVideo3DProjectZip)
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
