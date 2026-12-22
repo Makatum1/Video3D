@@ -98,7 +98,6 @@ import com.example.ui.components.CreatedVideosSheet
 import com.example.ui.components.ExportSheet
 import com.example.ui.components.FlyoverControlsPanel
 import com.example.ui.components.FlyoverFinishSummaryCard
-import com.example.ui.components.FlyoverTopHud
 import com.example.ui.components.HistorySheet
 import com.example.ui.components.Local3DRoutePreview
 import com.example.ui.components.MapLayersMenuButton
@@ -447,19 +446,6 @@ fun Phase1Screen(
                         }
                         else -> Unit
                     }
-                }
-
-                // HUD superior Flyover (título, ritmo min/km, distancia km, altitud m) en modo PNOA 3D
-                AnimatedVisibility(
-                    visible = usePnoaFlyover && state.activeSheet == ActiveSheet.NONE,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                ) {
-                    FlyoverTopHud(
-                        playbackState = viewModel.playbackState,
-                        route = route,
-                        timeline = timeline,
-                    )
                 }
 
                 // Botón de capas con todos los mapas existentes y el nuevo Flyover 3D (PNOA)

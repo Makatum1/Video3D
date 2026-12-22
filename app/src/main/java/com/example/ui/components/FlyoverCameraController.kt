@@ -8,8 +8,6 @@ import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * Parámetros configurables de la cámara 3D Flyover.
@@ -77,14 +75,9 @@ class FlyoverCameraController(
             currentZoom += (targetZoom - currentZoom) * zoomAlpha
         }
 
-        // Desplazar el centro de cámara ~95m por delante del marcador para verlo desde atrás.
-        val forwardMeters = 95.0
-        val radBearing = Math.toRadians(currentBearing)
-        val dLat = (forwardMeters * cos(radBearing)) / 111_320.0
-        val cosLat = cos(Math.toRadians(sample.latitude)).coerceAtLeast(0.1)
-        val dLon = (forwardMeters * sin(radBearing)) / (111_320.0 * cosLat)
-
-        val camTarget = LatLng(sample.latitude + dLat, sample.longitude + dLon)
+        // Apuntar directamente al punto actual; el padding inferior de MapLibre mantiene
+        // el marcador centrado en la zona visible por encima del panel de controles.
+        val camTarget = LatLng(sample.latitude, sample.longitude)
         val pitch = config.pitchDeg.coerceIn(60.0, 70.0)
 
         val position = CameraPosition.Builder()

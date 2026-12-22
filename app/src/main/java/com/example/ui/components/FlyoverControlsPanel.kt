@@ -126,6 +126,16 @@ fun FlyoverControlsPanel(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
+            // Nombre del GPX encima de la telemetría inferior
+            Text(
+                text = route.name,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = IceWhite,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+
             // 1. Telemetría en vivo
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 LiveMetricTile(stringResource(R.string.flyover_live_dist), RouteStatsCalculator.formatDistance(sample.distanceMeters), startColor, Modifier.weight(1.1f))

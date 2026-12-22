@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -94,6 +95,9 @@ fun MapLibreFlyoverView(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val topPaddingPx = remember(density) { with(density) { 80.dp.roundToPx() } }
+    val bottomPaddingPx = remember(density) { with(density) { 265.dp.roundToPx() } }
     val lifecycleOwner = LocalLifecycleOwner.current
     val playback by playbackState.collectAsStateWithLifecycle()
     val latestOnUserMovedCamera by rememberUpdatedState(onUserMovedCamera)
@@ -193,13 +197,14 @@ fun MapLibreFlyoverView(
             style.addSource(GeoJsonSource(SRC_MARKERS, FeatureCollection.fromFeatures(emptyArray())))
             style.addLayer(
                 CircleLayer(LYR_MARKERS, SRC_MARKERS).withProperties(
+                    PropertyFactory.circlePitchAlignment(Property.CIRCLE_PITCH_ALIGNMENT_VIEWPORT),
                     PropertyFactory.circleRadius(
                         Expression.match(
                             Expression.get("kind"),
-                            Expression.literal(8.5f),
-                            Expression.stop("current", 9.0f),
-                            Expression.stop("start", 7.0f),
-                            Expression.stop("finish", 7.5f),
+                            Expression.literal(9.0f),
+                            Expression.stop("current", 10.5f),
+                            Expression.stop("start", 7.5f),
+                            Expression.stop("finish", 8.0f),
                         ),
                     ),
                     PropertyFactory.circleColor(
@@ -297,6 +302,7 @@ fun MapLibreFlyoverView(
             factory = {
                 mapView.apply {
                     getMapAsync { map ->
+                        map.setPadding(0, topPaddingPx, 0, bottomPaddingPx)
                         map.uiSettings.apply {
                             isAttributionEnabled = true
                             isLogoEnabled = true
