@@ -29,6 +29,7 @@ class FlyoverCameraController(
 ) {
     private var currentBearing: Double = 0.0
     private var currentZoom: Double = config.baseZoom
+    private var userZoomBias: Double = 0.0
     private var initialized: Boolean = false
     private var overviewApplied: Boolean = false
 
@@ -39,8 +40,19 @@ class FlyoverCameraController(
     fun reset(initialBearing: Double = 0.0) {
         currentBearing = FlyoverTimeline.normalizeDeg(initialBearing)
         currentZoom = config.baseZoom
+        userZoomBias = 0.0
         initialized = false
         overviewApplied = false
+    }
+
+    /**
+     * Conserva el nivel de zoom elegido manualmente por el usuario (pinch-to-zoom)
+     * para seguir centrando el punto sin deshacer su ampliación.
+     */
+    fun syncUserZoom(zoom: Double, sample: FlyoverSample?) {
+        val baseDynamic = if (sample != null) computeBaseDynamicZoom(sample) else config.baseZoom
+        userZoomBias = (zoom - baseDynamic).coerceIn(-3.5, 4.5)
+        currentZoom = zoom
     }
 
     /**
@@ -122,6 +134,10 @@ class FlyoverCameraController(
      * Ajusta el zoom objetivo según velocidad instantánea y pendiente del terreno.
      */
     private fun computeDynamicZoom(sample: FlyoverSample): Double {
+        return (computeBaseDynamicZoom(sample) + userZoomBias).coerceIn(11.0, 19.0)
+    }
+
+    private fun computeBaseDynamicZoom(sample: FlyoverSample): Double {
         val speedKmh = sample.instantSpeedKmh ?: 10.0
         val speedOffset = when {
             speedKmh > 35.0 -> -0.65

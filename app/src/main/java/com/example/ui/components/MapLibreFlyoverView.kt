@@ -115,9 +115,17 @@ fun MapLibreFlyoverView(
     }
     var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
+    var isUserGesturing by remember { mutableStateOf(false) }
+    val latestPlayback by rememberUpdatedState(playback)
     val cameraController = remember(route.activityId) {
         FlyoverCameraController(cameraConfig).apply {
             reset(timeline.smoothedBearingsDeg.firstOrNull() ?: 0.0)
+        }
+    }
+
+    LaunchedEffect(recenterNonce) {
+        if (recenterNonce > 0) {
+            cameraController.reset(timeline.smoothedBearingsDeg.firstOrNull() ?: 0.0)
         }
     }
 
@@ -197,7 +205,7 @@ fun MapLibreFlyoverView(
                 ),
             )
 
-            // 4. Marcadores: salida (verde), actual (naranja con aro blanco) y meta (rojo)
+            // 4. Marcadores estilo Strava: salida (verde), actual (naranja compacto con aro blanco) y meta (rojo)
             style.addSource(GeoJsonSource(SRC_MARKERS, FeatureCollection.fromFeatures(emptyArray())))
             style.addLayer(
                 CircleLayer(LYR_MARKERS, SRC_MARKERS).withProperties(
@@ -205,10 +213,10 @@ fun MapLibreFlyoverView(
                     PropertyFactory.circleRadius(
                         Expression.match(
                             Expression.get("kind"),
-                            Expression.literal(9.0f),
-                            Expression.stop("current", 10.5f),
-                            Expression.stop("start", 7.5f),
-                            Expression.stop("finish", 8.0f),
+                            Expression.literal(6.0f),
+                            Expression.stop("current", 6.5f),
+                            Expression.stop("start", 5.2f),
+                            Expression.stop("finish", 5.8f),
                         ),
                     ),
                     PropertyFactory.circleColor(
@@ -232,10 +240,10 @@ fun MapLibreFlyoverView(
                     PropertyFactory.circleStrokeWidth(
                         Expression.match(
                             Expression.get("kind"),
-                            Expression.literal(2.5f),
-                            Expression.stop("current", 3.0f),
-                            Expression.stop("start", 2.0f),
-                            Expression.stop("finish", 2.5f),
+                            Expression.literal(2.0f),
+                            Expression.stop("current", 2.2f),
+                            Expression.stop("start", 1.6f),
+                            Expression.stop("finish", 1.8f),
                         ),
                     ),
                 ),
@@ -309,7 +317,7 @@ fun MapLibreFlyoverView(
 
         if (showFinishSummary) {
             cameraController.animateToOverview(map, route)
-        } else if (followCamera) {
+        } else if (followCamera && !isUserGesturing) {
             cameraController.updateFollowCamera(map, sample, timeline, isPlaying)
         }
     }
@@ -330,7 +338,16 @@ fun MapLibreFlyoverView(
                         }
                         map.addOnCameraMoveStartedListener { reason ->
                             if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
-                                latestOnUserMovedCamera()
+                                isUserGesturing = true
+                            }
+                        }
+                        map.addOnCameraIdleListener {
+                            if (isUserGesturing) {
+                                isUserGesturing = false
+                                cameraController.syncUserZoom(
+                                    map.cameraPosition.zoom,
+                                    latestPlayback.currentSample,
+                                )
                             }
                         }
                         mapLibreMap = map
