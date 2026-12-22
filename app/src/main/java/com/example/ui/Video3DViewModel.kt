@@ -845,12 +845,31 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
                 )
                 state.copy(
                     isPlaying = true,
+                    showFinishSummary = false,
                     followCamera = true,
                     activePhotoCards = findActivePhotos(state.photos, restartProgress, state.audioTrack, durationMs),
                 )
             }
         }
         restartPlayback?.let { _playbackState.value = it }
+    }
+
+    fun repeatFlyover() {
+        val state = _uiState.value
+        val timeline = state.timeline ?: return
+        val durationMs = state.exportOptions.resolvedDurationSeconds(state.route, state.playbackSpeed) * 1000L
+        _playbackState.value = PlaybackState(
+            progress = 0f,
+            currentSample = timeline.sampleAt(0f),
+        )
+        _uiState.update { cur ->
+            cur.copy(
+                isPlaying = true,
+                showFinishSummary = false,
+                followCamera = true,
+                activePhotoCards = findActivePhotos(cur.photos, 0f, cur.audioTrack, durationMs),
+            )
+        }
     }
 
     fun setPlaybackSpeed(speed: FlyoverSpeed) {
@@ -873,8 +892,13 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
             currentSample = timeline.sampleAt(clamped),
         )
         val newActive = findActivePhotos(state.photos, clamped, state.audioTrack, durationMs)
-        if (!samePhotoIds(newActive, state.activePhotoCards)) {
-            _uiState.update { it.copy(activePhotoCards = newActive) }
+        if (!samePhotoIds(newActive, state.activePhotoCards) || state.showFinishSummary) {
+            _uiState.update {
+                it.copy(
+                    activePhotoCards = newActive,
+                    showFinishSummary = if (clamped < 0.999f) false else it.showFinishSummary,
+                )
+            }
         }
     }
 
@@ -910,6 +934,7 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { cur ->
                 cur.copy(
                     isPlaying = if (shouldStop) false else cur.isPlaying,
+                    showFinishSummary = if (shouldStop) true else cur.showFinishSummary,
                     activePhotoCards = if (activeChanged) newActive else cur.activePhotoCards,
                 )
             }

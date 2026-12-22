@@ -598,7 +598,7 @@ private fun RoutePinDragCanvas(
         } else {
             val resId = when (mapStyle) {
                 MapStylePreset.NORMAL -> R.drawable.map_puig_campana_normal
-                MapStylePreset.SATELLITE -> R.drawable.map_puig_campana_satelite
+                MapStylePreset.SATELLITE, MapStylePreset.PNOA_FLYOVER -> R.drawable.map_puig_campana_satelite
                 MapStylePreset.OUTDOORS, MapStylePreset.DARK -> R.drawable.map_puig_campana_relieve
             }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

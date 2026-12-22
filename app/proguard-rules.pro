@@ -19,3 +19,7 @@
 -keepattributes *Annotation*
 -keep class * extends androidx.room.RoomDatabase { *; }
 
+# MapLibre GL Native
+-keep class org.maplibre.android.** { *; }
+-dontwarn org.maplibre.android.**
+

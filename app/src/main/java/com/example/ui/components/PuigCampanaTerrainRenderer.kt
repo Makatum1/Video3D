@@ -278,7 +278,7 @@ class PuigCampanaMapAssets(
         fun load(context: Context, mapStyle: MapStylePreset, demGrid: PuigDemGrid?): PuigCampanaMapAssets? {
             @DrawableRes val resId = when (mapStyle) {
                 MapStylePreset.NORMAL -> R.drawable.map_puig_campana_normal
-                MapStylePreset.SATELLITE -> R.drawable.map_puig_campana_satelite
+                MapStylePreset.SATELLITE, MapStylePreset.PNOA_FLYOVER -> R.drawable.map_puig_campana_satelite
                 MapStylePreset.OUTDOORS, MapStylePreset.DARK -> R.drawable.map_puig_campana_relieve
             }
             return runCatching {

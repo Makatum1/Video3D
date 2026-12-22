@@ -20,6 +20,7 @@ data class FlyoverSample(
     val elapsedTimeMillis: Long?,
     val instantSpeedKmh: Double?,
     val smoothedBearingDeg: Double,
+    val gradePercent: Double? = null,
 )
 
 /**
@@ -39,7 +40,7 @@ class FlyoverTimeline(
     /**
      * Devuelve los índices de vértice hasta [progress] para dibujar el tramo ya recorrido.
      */
-    fun sampleAt(rawProgress: Float): FlyoverSample {
+    fun sampleAt(rawProgress: Float, lookAheadMeters: Double = 280.0): FlyoverSample {
         val progress = rawProgress.coerceIn(0f, 1f)
         if (points.isEmpty()) {
             return FlyoverSample(0f, 0, 0.0, 0.0, null, 0.0, null, null, null, 0.0)
@@ -96,11 +97,28 @@ class FlyoverTimeline(
             null
         }
 
-        val bearing = lerpAngleDeg(
+        val smoothedBase = lerpAngleDeg(
             smoothedBearingsDeg[idx],
             smoothedBearingsDeg[nextIdx],
             t,
         )
+        val bearing = if (lookAheadMeters > 0.0 && totalDistanceMeters > 25.0) {
+            bearingLookAhead(targetDist, lat, lon, lookAheadMeters, smoothedBase)
+        } else {
+            smoothedBase
+        }
+
+        val gradePercent = if (hasElevationData && nextIdx > idx && segLen > 2.0) {
+            val e0 = p0.elevationMeters
+            val e1 = p1.elevationMeters
+            if (e0 != null && e1 != null) {
+                (((e1 - e0) / segLen) * 100.0).coerceIn(-45.0, 45.0)
+            } else {
+                null
+            }
+        } else {
+            null
+        }
 
         return FlyoverSample(
             progress = progress,
@@ -113,7 +131,36 @@ class FlyoverTimeline(
             elapsedTimeMillis = elapsed,
             instantSpeedKmh = instantSpeedKmh,
             smoothedBearingDeg = bearing,
+            gradePercent = gradePercent,
         )
+    }
+
+    /**
+     * Calcula el rumbo mirando [lookAheadMeters] por delante de [currentDist] para evitar
+     * bandazos bruscos en curvas en Z, con transición suave hacia el tramo final.
+     */
+    fun bearingLookAhead(
+        currentDist: Double,
+        curLat: Double,
+        curLon: Double,
+        lookAheadMeters: Double = 280.0,
+        fallbackBearing: Double = 0.0,
+    ): Double {
+        if (points.size < 2 || totalDistanceMeters <= 0.0) return fallbackBearing
+        val remaining = (totalDistanceMeters - currentDist).coerceAtLeast(0.0)
+        if (remaining < 15.0) return fallbackBearing
+        val aheadDist = (currentDist + lookAheadMeters).coerceAtMost(totalDistanceMeters)
+        val aheadIdx = findSegmentIndex(aheadDist)
+        val aheadNext = (aheadIdx + 1).coerceAtMost(points.lastIndex)
+        val d0 = cumulativeDistancesMeters[aheadIdx]
+        val d1 = cumulativeDistancesMeters[aheadNext]
+        val segLen = (d1 - d0).coerceAtLeast(1e-6)
+        val t = ((aheadDist - d0) / segLen).coerceIn(0.0, 1.0)
+        val aheadLat = lerp(points[aheadIdx].latitude, points[aheadNext].latitude, t)
+        val aheadLon = lerp(points[aheadIdx].longitude, points[aheadNext].longitude, t)
+        val raw = bearingDeg(curLat, curLon, aheadLat, aheadLon)
+        val blend = (remaining / 80.0).coerceIn(0.0, 1.0)
+        return lerpAngleDeg(fallbackBearing, raw, blend)
     }
 
     private fun findSegmentIndex(targetDist: Double): Int {

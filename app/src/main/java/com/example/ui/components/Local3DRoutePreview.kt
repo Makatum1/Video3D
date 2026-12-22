@@ -515,7 +515,7 @@ private fun PuigCampanaOfflineMapView(
             Text(
                 text = when (mapStyle) {
                     MapStylePreset.NORMAL -> "© OpenStreetMap"
-                    MapStylePreset.SATELLITE -> "© Esri World Imagery · Terrarium DEM"
+                    MapStylePreset.SATELLITE, MapStylePreset.PNOA_FLYOVER -> "© Esri World Imagery · Terrarium DEM"
                     MapStylePreset.OUTDOORS, MapStylePreset.DARK -> "© OpenStreetMap · OpenTopoMap · DEM"
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -570,7 +570,7 @@ private fun Wireframe3DPreview(
     val bgBrush = remember(mapStyle) {
         when (mapStyle) {
             MapStylePreset.NORMAL -> Brush.verticalGradient(listOf(Color(0xFFE5ECF2), Color(0xFFDCE6EE), Color(0xFFD2DFE9)))
-            MapStylePreset.SATELLITE -> Brush.verticalGradient(listOf(Color(0xFF06101F), DeepNavy, NavySurface))
+            MapStylePreset.SATELLITE, MapStylePreset.PNOA_FLYOVER -> Brush.verticalGradient(listOf(Color(0xFF06101F), DeepNavy, NavySurface))
             MapStylePreset.OUTDOORS -> Brush.verticalGradient(listOf(Color(0xFF0B1C22), Color(0xFF0F2A2E), Color(0xFF173A3C)))
             MapStylePreset.DARK -> Brush.verticalGradient(listOf(Color(0xFF05070B), Color(0xFF0A0F1A), Color(0xFF111827)))
         }
@@ -697,7 +697,7 @@ private fun Wireframe3DPreview(
             MapStylePreset.NORMAL -> Color(0xFF94A3B8).copy(alpha = 0.45f)
             MapStylePreset.OUTDOORS -> Color(0xFF2D6A6B).copy(alpha = 0.42f)
             MapStylePreset.DARK -> Color(0xFF334155).copy(alpha = 0.35f)
-            MapStylePreset.SATELLITE -> Color(0xFF1E3A5F).copy(alpha = 0.42f)
+            MapStylePreset.SATELLITE, MapStylePreset.PNOA_FLYOVER -> Color(0xFF1E3A5F).copy(alpha = 0.42f)
         }
         for (i in 0..8) {
             val t = -0.68f + (1.36f * i / 8)

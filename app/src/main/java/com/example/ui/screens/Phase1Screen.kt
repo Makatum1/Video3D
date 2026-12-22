@@ -97,8 +97,12 @@ import com.example.ui.components.AudioSheet
 import com.example.ui.components.CreatedVideosSheet
 import com.example.ui.components.ExportSheet
 import com.example.ui.components.FlyoverControlsPanel
+import com.example.ui.components.FlyoverFinishSummaryCard
+import com.example.ui.components.FlyoverTopHud
 import com.example.ui.components.HistorySheet
 import com.example.ui.components.Local3DRoutePreview
+import com.example.ui.components.MapLayersMenuButton
+import com.example.ui.components.MapLibreFlyoverView
 import com.example.ui.components.Mapbox3DWebView
 import com.example.ui.components.PhotosSheet
 import com.example.ui.components.RouteStatsPanel
@@ -243,14 +247,29 @@ fun Phase1Screen(
             val hasBundledOfflineMap = remember(route.minLat, route.maxLat, route.minLon, route.maxLon) {
                 SamplePuigCampana.containsRoute(route)
             }
-            val useMapbox = viewModel.hasValidMapboxToken &&
+            val usePnoaFlyover = state.mapStyle == MapStylePreset.PNOA_FLYOVER
+            val useMapbox = !usePnoaFlyover &&
+                viewModel.hasValidMapboxToken &&
                 state.mapStatus !is MapEngineStatus.Offline &&
                 state.mapStatus !is MapEngineStatus.Error &&
                 state.mapStatus !is MapEngineStatus.MissingToken
             val focusPhotoActive = state.focusCameraOnPhotos && state.activePhotoCards.isNotEmpty()
 
-            // Capa 1: Mapa 3D a pantalla completa (observa playbackState de forma aislada)
-            if (useMapbox) {
+            // Capa 1: Mapa 3D a pantalla completa (MapLibre PNOA Flyover, Mapbox 3D o vista local)
+            if (usePnoaFlyover) {
+                MapLibreFlyoverView(
+                    playbackState = viewModel.playbackState,
+                    route = route,
+                    timeline = timeline,
+                    qualityPreset = state.qualityPreset,
+                    isPlaying = state.isPlaying,
+                    followCamera = state.followCamera,
+                    showFinishSummary = state.showFinishSummary,
+                    recenterNonce = state.recenterNonce,
+                    onUserMovedCamera = viewModel::onUserMovedCamera,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (useMapbox) {
                 Mapbox3DHost(
                     playbackState = viewModel.playbackState,
                     token = viewModel.mapboxToken,
@@ -371,9 +390,10 @@ fun Phase1Screen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(route.name, style = MaterialTheme.typography.titleMedium, color = IceWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (useMapbox || hasBundledOfflineMap) MintOk else SolarOrange))
+                                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (usePnoaFlyover || useMapbox || hasBundledOfflineMap) MintOk else SolarOrange))
                                 Text(
                                     when {
+                                        usePnoaFlyover -> "MapLibre 3D · ${state.mapStyle.label}"
                                         useMapbox -> "${stringResource(R.string.map_mapbox_badge)} HD · ${state.mapStyle.label}"
                                         hasBundledOfflineMap -> "Mapa HD offline · ${state.mapStyle.label}"
                                         else -> "${stringResource(R.string.map_preview_badge)} · ${state.mapStyle.label}"
@@ -408,36 +428,62 @@ fun Phase1Screen(
                     }
                 }
 
-                when (val ms = state.mapStatus) {
-                    MapEngineStatus.MissingToken -> {
-                        if (!hasBundledOfflineMap) {
-                            StatusNoticeCard(stringResource(R.string.map_missing_token_title), stringResource(R.string.map_missing_token_body), SolarOrange, false, viewModel::retryMap)
+                if (!usePnoaFlyover) {
+                    when (val ms = state.mapStatus) {
+                        MapEngineStatus.MissingToken -> {
+                            if (!hasBundledOfflineMap) {
+                                StatusNoticeCard(stringResource(R.string.map_missing_token_title), stringResource(R.string.map_missing_token_body), SolarOrange, false, viewModel::retryMap)
+                            }
                         }
-                    }
-                    MapEngineStatus.Offline -> {
-                        if (!hasBundledOfflineMap) {
-                            StatusNoticeCard(stringResource(R.string.map_error_title), stringResource(R.string.map_offline_notice), SolarOrange, true, viewModel::retryMap)
+                        MapEngineStatus.Offline -> {
+                            if (!hasBundledOfflineMap) {
+                                StatusNoticeCard(stringResource(R.string.map_error_title), stringResource(R.string.map_offline_notice), SolarOrange, true, viewModel::retryMap)
+                            }
                         }
-                    }
-                    is MapEngineStatus.Error -> {
-                        if (!hasBundledOfflineMap) {
-                            StatusNoticeCard(stringResource(R.string.map_error_title), ms.message, RoseError, true, viewModel::retryMap)
+                        is MapEngineStatus.Error -> {
+                            if (!hasBundledOfflineMap) {
+                                StatusNoticeCard(stringResource(R.string.map_error_title), ms.message, RoseError, true, viewModel::retryMap)
+                            }
                         }
+                        else -> Unit
                     }
-                    else -> Unit
                 }
 
-                // Selector rápido Normal / Satélite 3D (estilo Relive)
+                // HUD superior Flyover (título, ritmo min/km, distancia km, altitud m) en modo PNOA 3D
+                AnimatedVisibility(
+                    visible = usePnoaFlyover && state.activeSheet == ActiveSheet.NONE,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                ) {
+                    FlyoverTopHud(
+                        playbackState = viewModel.playbackState,
+                        route = route,
+                        timeline = timeline,
+                    )
+                }
+
+                // Botón de capas con todos los mapas existentes y el nuevo Flyover 3D (PNOA)
                 AnimatedVisibility(
                     visible = state.activeSheet == ActiveSheet.NONE,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.End),
                 ) {
-                    MapModeQuickToggle(
+                    MapLayersMenuButton(
                         activeStyle = state.mapStyle,
-                        onSelectNormal = { viewModel.selectMapStyle(MapStylePreset.NORMAL) },
-                        onSelectSatellite = { viewModel.selectMapStyle(MapStylePreset.SATELLITE) },
+                        onSelectStyle = viewModel::selectMapStyle,
+                    )
+                }
+
+                // Tarjeta de resumen al finalizar el sobrevuelo con botón Repetir
+                AnimatedVisibility(
+                    visible = usePnoaFlyover && state.showFinishSummary && state.activeSheet == ActiveSheet.NONE,
+                    enter = fadeIn() + scaleIn(initialScale = 0.94f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.94f),
+                ) {
+                    FlyoverFinishSummaryCard(
+                        route = route,
+                        onRepeat = viewModel::repeatFlyover,
                     )
                 }
             }

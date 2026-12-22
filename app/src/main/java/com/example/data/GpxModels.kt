@@ -151,6 +151,7 @@ enum class MapStylePreset(
     val label: String,
     val mapboxStyleUrl: String,
 ) {
+    PNOA_FLYOVER("pnoa_flyover", "Flyover 3D (PNOA)", "pnoa://flyover"),
     NORMAL("normal", "Normal", "mapbox://styles/mapbox/streets-v12"),
     SATELLITE("satellite", "Satélite 3D", "mapbox://styles/mapbox/satellite-streets-v12"),
     OUTDOORS("outdoors", "Topo", "mapbox://styles/mapbox/outdoors-v12"),
@@ -360,6 +361,7 @@ data class Video3DUiState(
     val mapRetryNonce: Int = 0,
     // Controles de sobrevuelo (progress y currentSample viven en PlaybackState)
     val isPlaying: Boolean = false,
+    val showFinishSummary: Boolean = false,
     val playbackSpeed: FlyoverSpeed = FlyoverSpeed.X1,
     val followCamera: Boolean = true,
     val focusCameraOnPhotos: Boolean = true,
