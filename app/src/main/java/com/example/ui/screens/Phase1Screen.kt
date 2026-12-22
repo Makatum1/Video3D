@@ -265,6 +265,8 @@ fun Phase1Screen(
                     followCamera = state.followCamera,
                     showFinishSummary = state.showFinishSummary,
                     recenterNonce = state.recenterNonce,
+                    snapshotRequestNonce = snapshotRequestNonce,
+                    onSnapshotReady = viewModel::onMapSnapshotCaptured,
                     onUserMovedCamera = viewModel::onUserMovedCamera,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -421,8 +423,8 @@ fun Phase1Screen(
                         IconButton(onClick = viewModel::recenterRoute, modifier = Modifier.testTag("recenter_route_button")) {
                             Icon(Icons.Rounded.MyLocation, contentDescription = stringResource(R.string.cd_recenter_route), tint = IceWhite, modifier = Modifier.size(20.dp))
                         }
-                        IconButton(onClick = openGpxPicker, enabled = !state.isImporting, modifier = Modifier.testTag("import_gpx_button")) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = stringResource(R.string.cd_import_gpx), tint = CyanAccent, modifier = Modifier.size(21.dp))
+                        IconButton(onClick = { viewModel.openSheet(ActiveSheet.EXPORT) }, modifier = Modifier.testTag("header_export_video_button")) {
+                            Icon(Icons.Rounded.UploadFile, contentDescription = "Exportar vídeo", tint = CyanAccent, modifier = Modifier.size(21.dp))
                         }
                     }
                 }
@@ -593,8 +595,8 @@ fun Phase1Screen(
                     pendingPhotoCount = state.photos.count { !it.isPlaced },
                     outsideRoutePhotoCount = state.photos.count { it.isOutsideRoute },
                     audioTrack = state.audioTrack,
-                    hasMapSnapshotSupport = viewModel.hasValidMapboxToken &&
-                        state.mapStatus is MapEngineStatus.Ready,
+                    hasMapSnapshotSupport = state.mapStyle == MapStylePreset.PNOA_FLYOVER ||
+                        (viewModel.hasValidMapboxToken && state.mapStatus is MapEngineStatus.Ready),
                     exportedVideosCount = state.exportedVideos.size,
                     playbackSpeed = state.playbackSpeed,
                     onSelectSpeed = viewModel::setPlaybackSpeed,

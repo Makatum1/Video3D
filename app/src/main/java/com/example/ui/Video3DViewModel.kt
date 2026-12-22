@@ -525,9 +525,10 @@ class Video3DViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(statusMessage = "Importa un GPX antes de exportar.") }
             return
         }
-        val canSnapshot = hasValidMapboxToken &&
-            state.mapStatus is MapEngineStatus.Ready &&
-            state.exportOptions.useMapSnapshotBackground
+        val canSnapshot = state.exportOptions.useMapSnapshotBackground && (
+            state.mapStyle == MapStylePreset.PNOA_FLYOVER ||
+                (hasValidMapboxToken && state.mapStatus is MapEngineStatus.Ready)
+            )
         if (canSnapshot) {
             waitingForSnapshot = true
             snapshotTimeoutJob?.cancel()

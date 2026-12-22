@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
@@ -88,6 +89,8 @@ fun MapLibreFlyoverView(
     followCamera: Boolean,
     showFinishSummary: Boolean,
     recenterNonce: Int,
+    snapshotRequestNonce: Int = 0,
+    onSnapshotReady: (Bitmap?) -> Unit = {},
     cameraConfig: FlyoverCameraConfig = FlyoverCameraConfig(
         terrainExaggeration = qualityPreset.terrainExaggeration.toFloat().coerceIn(1.0f, 1.8f),
     ),
@@ -101,6 +104,7 @@ fun MapLibreFlyoverView(
     val lifecycleOwner = LocalLifecycleOwner.current
     val playback by playbackState.collectAsStateWithLifecycle()
     val latestOnUserMovedCamera by rememberUpdatedState(onUserMovedCamera)
+    val latestOnSnapshotReady by rememberUpdatedState(onSnapshotReady)
 
     remember(context) {
         MapLibre.getInstance(context.applicationContext)
@@ -238,6 +242,20 @@ fun MapLibreFlyoverView(
             )
 
             styleReady = true
+        }
+    }
+
+    // Captura de snapshot para exportación de vídeo MP4 en modo PNOA 3D
+    LaunchedEffect(snapshotRequestNonce) {
+        if (snapshotRequestNonce > 0) {
+            val map = mapLibreMap
+            if (map != null && styleReady) {
+                map.snapshot { bitmap ->
+                    latestOnSnapshotReady(bitmap)
+                }
+            } else {
+                latestOnSnapshotReady(null)
+            }
         }
     }
 
